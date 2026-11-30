@@ -598,6 +598,7 @@ function startExam(codes, count, minutes, kind, mode){
   X = { codes: codes, kind: kind, items: items, ans: blank(null), flag: blank(false), unsure: blank(false), locked: blank(false), strike: items.map(function(){ return []; }), time: blank(0), qAt: Date.now(), rid: String(Date.now()) + Math.random(), instant: mode === "study", cur: 0, minutes: minutes, start: Date.now(), endAt: Date.now() + minutes * 60000, done: false };
   // Ask the browser not to clear saved progress when the phone is low on space.
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){}); } catch(e){}
+  clearRun(); // a new test replaces any unfinished one left in the save slot
   go({ name: "exam" });
   startTimer();
   saveRun();
@@ -625,6 +626,7 @@ function saveRun(){
     }
     X.saveWarned = false;
   } catch(e){
+    clearRun(); // never leave an older copy that would resume with lost answers
     if (!X.saveWarned){ X.saveWarned = true; toast("Phone storage is full, so this test cannot be saved. Finish it in one go, or free some space.", 7000); }
   }
 }
@@ -759,6 +761,8 @@ function reportURL(it){
   else body += "\nMarked answer: " + it.acc.join(" / ");
   var cut = function(t, n){ var a = Array.from(t); return a.length > n ? a.slice(0, n).join("") + "…" : t; };
   body = cut(body, 1500);
+  // keep the encoded link short enough for GitHub (non-Latin text grows a lot when encoded)
+  while (encodeURIComponent(body).length > 6000) body = cut(body, Math.floor(Array.from(body).length * 0.8));
   body += "\n\nWhat is wrong:\n";
   return "https://github.com/Victorralp/noun-study-desk/issues/new?title=" + encodeURIComponent("Wrong question: " + it.code + " – " + cut(it.q, 60)) + "&body=" + encodeURIComponent(body);
 }
