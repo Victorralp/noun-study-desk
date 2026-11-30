@@ -5,7 +5,7 @@
 :root{
   --bg:#f6f5f1; --surface:#ffffff; --surface-2:#efede6; --ink:#1a1a1f; --muted:#5f5e6b; --line:#dfdcd3;
   --accent:#3d3fd6; --accent-ink:#ffffff; --accent-soft:#e7e8fc; --mark:#fdecc2; --mark-ink:#5c4200;
-  --good:#18794a; --bad:#bb2d1b; --bad-soft:#fde9e5; --warn:#a85a08;
+  --good:#18794a; --bad:#bb2d1b; --bad-soft:#fde9e5; --warn:#8f4c06;
   --shadow:0 1px 2px rgba(26,26,31,.05),0 6px 20px rgba(26,26,31,.05);
   --shadow-lg:0 12px 40px rgba(26,26,31,.18);
   --font:"Plus Jakarta Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
@@ -212,6 +212,37 @@ details > summary{cursor:pointer}
 .nav-grid button.flg::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--warn)}
 .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-top:10px}
 .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;border:1px solid var(--line);vertical-align:-1px;margin-right:4px}
+.nav-grid button.uns{border-style:dashed;border-color:var(--warn)}
+.nav-grid button.uns::before{content:"?";position:absolute;bottom:1px;right:4px;font-size:11px;color:var(--warn);font-weight:800}
+.legend i.lg-uns{border:1.5px dashed var(--warn)}
+.q-marks{gap:6px;flex-wrap:wrap}
+.opt-row{display:flex;gap:6px;align-items:stretch}
+.opt-row .opt{flex:1;min-width:0}
+.strike{flex:none;width:44px;margin-bottom:10px;border:1.5px solid var(--line);background:var(--surface);border-radius:var(--r);cursor:pointer;color:var(--muted);font-size:15px}
+.strike:hover{border-color:var(--bad);color:var(--bad)}
+.strike[aria-pressed="true"]{background:var(--surface-2);color:var(--ink)}
+.opt.struck .o-t{text-decoration:line-through;opacity:.5}
+.opt.struck{border-style:dashed}
+/* calculator */
+.calc{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:15;width:280px;max-width:calc(100vw - 32px);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--shadow-lg);padding:12px}
+.calc[hidden]{display:none}
+.calc-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.calc-t{font-weight:600;font-size:14px}
+.calc-x{border:1px solid var(--line);background:var(--surface);border-radius:var(--r-sm);width:44px;height:44px;cursor:pointer;color:var(--ink)}
+.calc-d{display:block;font:600 26px var(--font-mono);text-align:right;background:var(--surface-2);border-radius:var(--r-sm);padding:10px 12px;margin-bottom:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.calc-k{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.calc-k button{min-height:46px;border:1px solid var(--line);background:var(--surface);border-radius:var(--r-sm);font:600 17px var(--font-mono);cursor:pointer;color:var(--ink)}
+.calc-k button:hover{border-color:var(--accent)}
+.calc-k button.op{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+.calc-k button[data-ck="="]{background:var(--accent);color:var(--accent-ink)}
+@media (max-width:600px){.calc{left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));width:auto;max-width:none;padding:8px}.calc-top{margin-bottom:4px}.calc-d{font-size:20px;padding:6px 10px;margin-bottom:6px}.calc-k{gap:4px}.calc-k button{min-height:44px}}
+body.calc-open main{padding-bottom:calc(var(--calc-h,0px) + 24px)}
+body.calc-open .q-side .nav-grid{padding-bottom:var(--calc-h,0px)}
+@media (max-width:760px){body.calc-open .q-actions{bottom:calc(var(--calc-h,0px) + 8px)}}
+.exam-bar .btn{flex:none;white-space:nowrap}
+.exam-bar .cb-s{display:none}
+@media (max-width:400px){.exam-bar .cb-l{display:none}.exam-bar .cb-s{display:inline}}
+@media (min-width:601px) and (max-width:900px){.exam-bar .eb-mode{display:none}.exam-bar .eb-title{flex-basis:80px}}
 
 /* result */
 .score-ring{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
@@ -222,6 +253,11 @@ details > summary{cursor:pointer}
 .rv.wrong{border-left-color:var(--bad)}
 .rv .yours{color:var(--bad)}
 .rv .right{color:var(--good);font-weight:700}
+.rv-time{font-weight:500}
+.tag.slow{border-color:var(--bad);color:var(--bad)}
+.tag.uns{border-color:var(--warn);color:var(--warn)}
+.rv-report{display:inline-block;margin-top:4px;padding:6px 0;min-height:24px;font-size:12.5px;color:var(--muted)}
+.rv-report:hover{color:var(--accent)}
 
 /* study guide */
 .guide-wrap{display:grid;grid-template-columns:230px minmax(0,1fr);gap:16px;align-items:start}

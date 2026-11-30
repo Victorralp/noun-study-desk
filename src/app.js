@@ -214,10 +214,10 @@ $("#themeBtn").addEventListener("click", function(){
 
 /* ---------- modal + toast ---------- */
 var closeModal = null, toastId = null;
-function toast(msg){
+function toast(msg, ms){
   var el = $("#toast"); if (!el) return;
   el.textContent = msg; el.classList.add("show");
-  clearTimeout(toastId); toastId = setTimeout(function(){ el.classList.remove("show"); }, 2200);
+  clearTimeout(toastId); toastId = setTimeout(function(){ el.classList.remove("show"); }, ms || 2200);
 }
 // Esc or a click on the backdrop closes without running an action. Tab stays inside the dialog.
 function modal(title, body, buttons){
@@ -257,6 +257,7 @@ function render(push){
   var t = view.name === "course" ? view.code + " · " + PACKS[view.code][0] : view.name === "read" ? view.code + " · Course material" : TITLES[view.name];
   document.title = t + " · Study Desk (unofficial)";
   document.body.classList.toggle("exam-mode", view.name === "exam");
+  if (view.name !== "exam") calcShow(false);
   var here = view.name === "library" || view.name === "read" ? "library" : view.name === "home" ? "home" : "";
   $all("#nav a").forEach(function(a){ if (a.getAttribute("data-nav") === here) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   var app = $("#app");
@@ -593,8 +594,64 @@ function startExam(codes, count, minutes, kind, mode){
   minutes = Math.max(1, Math.min(180, +minutes || 30));
   mode = mode === "study" ? "study" : "exam";
   S.mode = mode; save();
-  X = { codes: codes, kind: kind, items: items, ans: items.map(function(){ return null; }), flag: items.map(function(){ return false; }), locked: items.map(function(){ return false; }), instant: mode === "study", cur: 0, minutes: minutes, start: Date.now(), endAt: Date.now() + minutes * 60000, done: false };
+  var blank = function(v){ return items.map(function(){ return v; }); };
+  X = { codes: codes, kind: kind, items: items, ans: blank(null), flag: blank(false), unsure: blank(false), locked: blank(false), strike: items.map(function(){ return []; }), time: blank(0), qAt: Date.now(), rid: String(Date.now()) + Math.random(), instant: mode === "study", cur: 0, minutes: minutes, start: Date.now(), endAt: Date.now() + minutes * 60000, done: false };
+  // Ask the browser not to clear saved progress when the phone is low on space.
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){}); } catch(e){}
   go({ name: "exam" });
+  startTimer();
+  saveRun();
+}
+
+/* ---------- an unfinished test survives a reload, a dead battery or a closed tab ---------- */
+var RUN_KEY = "study-desk-run";
+function logTime(){
+  if (!X || X.done || !X.time) return;
+  var now = Date.now(); X.time[X.cur] += Math.max(0, now - (X.qAt || now)); X.qAt = now;
+}
+function saveRun(){
+  if (!X || X.done) return;
+  logTime();
+  try {
+    var old = loadRun();
+    if (old && old.x.rid && old.x.rid !== X.rid) return; // another tab's test owns the slot
+    var run = { v: 1, at: Date.now(), left: Math.max(0, X.endAt - Date.now()), x: X };
+    try { localStorage.setItem(RUN_KEY, JSON.stringify(run)); }
+    catch(full){
+      // Storage nearly full: try again without the long explanations (the review then shows none).
+      run.x = {}; for (var f in X) run.x[f] = X[f];
+      run.x.items = X.items.map(function(it){ var c = {}; for (var g in it) if (g !== "exp") c[g] = it[g]; return c; });
+      localStorage.setItem(RUN_KEY, JSON.stringify(run));
+    }
+    X.saveWarned = false;
+  } catch(e){
+    if (!X.saveWarned){ X.saveWarned = true; toast("Phone storage is full, so this test cannot be saved. Finish it in one go, or free some space.", 7000); }
+  }
+}
+function clearRun(){ try { localStorage.removeItem(RUN_KEY); } catch(e){} }
+function loadRun(){
+  try { var r = JSON.parse(localStorage.getItem(RUN_KEY) || "null"); return r && r.v === 1 && r.x && r.x.items && r.x.items.length && !r.x.done ? r : null; } catch(e){ return null; }
+}
+function offerResume(){
+  var r = loadRun(); if (!r) return;
+  var x = r.x, n = x.items.length, done = x.ans.filter(function(a){ return a !== null && a !== ""; }).length, s = Math.ceil(r.left / 1000);
+  var name = x.codes.length > 1 ? "mixed test (" + x.codes.length + " courses)" : x.codes[0] + " test";
+  modal("Continue your unfinished test?", "Your " + esc(name) + " was not finished. You answered <b>" + done + " of " + n + "</b>" + (x.instant ? "." : ", with <b>" + Math.floor(s / 60) + "m " + (s % 60) + "s</b> left. The clock was paused while you were away."), [
+    { label: "Discard it", cls: "danger", fn: clearRun },
+    { label: "Continue test", cls: "primary", fn: function(){ resumeRun(r); } }
+  ]);
+}
+function resumeRun(r){
+  X = r.x;
+  var n = X.items.length, fill = function(k, v){ if (!Array.isArray(X[k]) || X[k].length !== n) X[k] = X.items.map(function(){ return typeof v === "function" ? v() : v; }); };
+  fill("unsure", false); fill("time", 0); fill("strike", function(){ return []; });
+  X.cur = Math.min(Math.max(0, X.cur | 0), n - 1);
+  var now = Date.now();
+  if (r.at) X.start += Math.max(0, now - r.at); // time away is not "time used"
+  if (!X.rid) X.rid = String(now) + Math.random();
+  X.endAt = now + (X.instant ? Math.max(r.left, 60000) : r.left); X.qAt = now;
+  go({ name: "exam" });
+  if (!X.instant && r.left <= 0){ finishExam(true); return; }
   startTimer();
 }
 function examTitle(){ var c = BY[X.codes[0]]; return X.codes.length > 1 ? "Mixed test · " + X.codes.length + " courses" : X.codes[0] + " · " + (c ? c.title : ""); }
@@ -603,17 +660,19 @@ function examHTML(){
   var h = '<h1 class="sr-only">Practice test: ' + esc(examTitle()) + '</h1>';
   h += '<div class="exam-bar"><strong class="eb-title">' + esc(examTitle()) + '</strong><span class="tag eb-mode">' + (X.instant ? "Study mode" : "Real exam mode") + '</span><span class="spacer"></span>';
   h += '<span class="eb-count" aria-label="Answered"><span id="ansCount">' + answered + '</span>/' + n + '<span class="eb-lbl"> answered</span></span>';
-  h += '<span class="timer" id="timer" role="timer" aria-label="Time left">--:--</span><button class="btn small primary" id="submitBtn">Finish</button><button class="btn small" id="quitBtn">Quit</button>';
+  h += '<span class="timer" id="timer" role="timer" aria-label="Time left">--:--</span><button class="btn small" id="calcBtn" aria-expanded="false" aria-controls="calc" aria-label="Calculator"><span class="cb-l">Calculator</span><span class="cb-s" aria-hidden="true">Calc</span></button><button class="btn small primary" id="submitBtn">Finish</button><button class="btn small" id="quitBtn">Quit</button>';
   h += '<div class="bar"><i id="ansBar" style="width:' + pct(answered, n) + '%"></i></div></div>';
   h += '<div class="exam"><div class="card">';
-  h += '<div class="row q-head"><h2 class="qnum">Question ' + (i + 1) + ' of ' + n + ' · ' + (it.t === "mcq" ? "Multiple choice" : "Fill in the gap") + (X.codes.length > 1 ? " · " + esc(it.code) : "") + (it.pq ? ' <span class="tag pq">Past question</span>' : "") + '</h2><button class="btn small" id="flagBtn" aria-pressed="' + X.flag[i] + '">' + (X.flag[i] ? "Unflag" : "Flag for review") + '</button></div>';
+  h += '<div class="row q-head"><h2 class="qnum">Question ' + (i + 1) + ' of ' + n + ' · ' + (it.t === "mcq" ? "Multiple choice" : "Fill in the gap") + (X.codes.length > 1 ? " · " + esc(it.code) : "") + (it.pq ? ' <span class="tag pq">Past question</span>' : "") + '</h2><div class="row q-marks"><button class="btn small" id="unsureBtn" aria-pressed="' + !!X.unsure[i] + '">' + (X.unsure[i] ? "✓ Not sure" : "Not sure") + '</button><button class="btn small" id="flagBtn" aria-pressed="' + X.flag[i] + '">' + (X.flag[i] ? "Unflag" : "Flag for review") + '</button></div></div>';
   h += '<div class="qtext">' + esc(it.q) + '</div>';
   var lock = X.instant && X.locked[i];
   if (it.t === "mcq"){
     h += '<div class="opts" role="group" aria-label="Options">' + it.opts.map(function(o, k){
-      var cls = X.ans[i] === k ? "sel" : "";
+      var cls = X.ans[i] === k ? "sel" : "", st = !lock && X.strike[i].indexOf(k) >= 0, L = "ABCD"[k];
       if (lock) cls = k === it.ans ? "right" : X.ans[i] === k ? "wrong" : "dim";
-      return '<button class="opt ' + cls + '" data-opt="' + k + '" aria-pressed="' + (X.ans[i] === k) + '"' + (lock ? ' aria-disabled="true"' : "") + '><span class="k">' + "ABCD"[k] + '</span><span>' + esc(o) + '</span></button>';
+      if (st) cls += " struck";
+      return '<div class="opt-row"><button class="opt ' + cls + '" data-opt="' + k + '" aria-pressed="' + (X.ans[i] === k) + '"' + (lock ? ' aria-disabled="true"' : "") + '><span class="k">' + L + '</span><span class="o-t">' + esc(o) + (st ? '<span class="sr-only"> (crossed out)</span>' : "") + '</span></button>' +
+        (lock ? "" : '<button class="strike" data-strike="' + k + '" aria-pressed="' + st + '" aria-label="' + (st ? "Restore" : "Cross out") + ' option ' + L + '" title="' + (st ? "Restore" : "Cross out") + ' option ' + L + '">' + (st ? "↺" : "✕") + '</button>') + '</div>';
     }).join("") + '</div>';
   } else {
     h += '<div class="fib"><input type="text" id="fibIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type your answer" value="' + esc(X.ans[i] || "") + '" aria-label="Your answer"' + (lock ? " readonly" : "") + '>' + (X.instant && !lock ? '<button class="btn primary" id="fibCheck">Check</button>' : "") + '</div><p class="muted small-t">Type one word or short phrase. Check your spelling.' + (X.instant && !lock ? " Press Enter to check." : "") + '</p>';
@@ -625,8 +684,8 @@ function examHTML(){
   }
   h += '<div class="q-actions"><button class="btn" id="prevQ" ' + (i ? "" : "disabled") + '>← Previous</button><button class="btn ' + (i === n - 1 ? "primary" : "") + '" id="nextQ">' + (i === n - 1 ? "Finish" : "Next →") + '</button></div>';
   h += '</div><div class="card q-side"><h2 class="h-sm">Questions</h2><div class="nav-grid" id="navGrid">' + navButtons() + '</div>';
-  h += '<div class="legend"><span><i style="background:var(--accent-soft);border-color:var(--accent)"></i>Answered</span><span><i></i>Not answered</span><span><i style="background:var(--warn);border-radius:50%;border:0"></i>Flagged</span></div></div></div>';
-  h += '<p class="keys-hint"><span class="kbd">A</span>–<span class="kbd">D</span> answer · <span class="kbd">←</span> <span class="kbd">→</span> move · <span class="kbd">F</span> flag</p>';
+  h += '<div class="legend"><span><i style="background:var(--accent-soft);border-color:var(--accent)"></i>Answered</span><span><i></i>Not answered</span><span><i style="background:var(--warn);border-radius:50%;border:0"></i>Flagged</span><span><i class="lg-uns"></i>Not sure</span></div></div></div>';
+  h += '<p class="keys-hint"><span class="kbd">A</span>–<span class="kbd">D</span> answer · <span class="kbd">Shift</span>+<span class="kbd">A</span>–<span class="kbd">D</span> cross out · <span class="kbd">N</span> <span class="kbd">P</span> or <span class="kbd">←</span> <span class="kbd">→</span> move · <span class="kbd">R</span> clear answer · <span class="kbd">F</span> flag · <span class="kbd">U</span> not sure · <span class="kbd">S</span> finish</p>';
   return h;
 }
 function navButtons(){
@@ -635,7 +694,8 @@ function navButtons(){
     if (a) cls.push("ans");
     if (k === X.cur) cls.push("cur");
     if (X.flag[k]) cls.push("flg");
-    return '<button data-q="' + k + '" class="' + cls.join(" ") + '" aria-label="Question ' + (k + 1) + (a ? ", answered" : "") + (X.flag[k] ? ", flagged" : "") + '"' + (k === X.cur ? ' aria-current="true"' : "") + '>' + (k + 1) + '</button>';
+    if (X.unsure[k]) cls.push("uns");
+    return '<button data-q="' + k + '" class="' + cls.join(" ") + '" aria-label="Question ' + (k + 1) + (a ? ", answered" : "") + (X.flag[k] ? ", flagged" : "") + (X.unsure[k] ? ", not sure" : "") + '"' + (k === X.cur ? ' aria-current="true"' : "") + '>' + (k + 1) + '</button>';
   }).join("");
 }
 function refreshNav(){
@@ -644,8 +704,9 @@ function refreshNav(){
   var a = $("#ansCount"); if (a) a.textContent = done;
   var bar = $("#ansBar"); if (bar) bar.style.width = pct(done, X.items.length) + "%";
   $all("#navGrid [data-q]").forEach(function(b){ b.onclick = function(){ jump(+b.getAttribute("data-q")); }; });
+  saveRun();
 }
-function jump(k){ if (k < 0 || k >= X.items.length) return; X.cur = k; render(); var f = $("#fibIn"); if (f) f.focus(); }
+function jump(k){ if (k < 0 || k >= X.items.length) return; logTime(); X.cur = k; render(); var f = $("#fibIn"); if (f) f.focus(); }
 function startTimer(){ stopTimer(); tick(); timerId = setInterval(tick, 1000); }
 function stopTimer(){ if (timerId){ clearInterval(timerId); timerId = null; } }
 function tick(){
@@ -653,7 +714,8 @@ function tick(){
   var left = Math.max(0, X.endAt - Date.now()), s = Math.ceil(left / 1000);
   var el = $("#timer");
   if (el){ el.textContent = String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); el.classList.toggle("low", s <= 60); el.classList.toggle("soon", s > 60 && s <= 300); }
-  if (left <= 0){ finishExam(true); }
+  if (left <= 0){ finishExam(true); return; }
+  if (s % 5 === 0) saveRun();
 }
 function askSubmit(){
   var un = X.ans.filter(function(a){ return a === null || a === ""; }).length;
@@ -664,12 +726,12 @@ function askSubmit(){
 function firstGap(){ for (var k = 0; k < X.ans.length; k++) if (X.ans[k] === null || X.ans[k] === "") return jump(k); }
 function confirmQuit(){
   modal("Quit this test?", "Your answers will be thrown away and nothing will be saved.", [
-    { label: "Stay" }, { label: "Quit", cls: "danger", fn: function(){ X = null; go({ name: "home" }); } }
+    { label: "Stay" }, { label: "Quit", cls: "danger", fn: function(){ X = null; clearRun(); go({ name: "home" }); } }
   ]);
 }
 function finishExam(timeUp){
   if (!X || X.done) return;
-  X.done = true; stopTimer();
+  logTime(); X.done = true; stopTimer(); clearRun(); calcShow(false);
   var correct = 0, mods = {};
   X.res = X.items.map(function(it, k){
     var a = X.ans[k], ok = it.t === "mcq" ? a === it.ans : fibCorrect(a, it.acc);
@@ -690,6 +752,16 @@ function reviseLink(code, label){
   if (PACKS[code]) return '<a class="btn primary" href="#/course/' + code + '/notes">' + esc(label) + '</a>';
   return '<a class="btn primary" href="#/read/' + esc(code) + '">' + esc(label) + '</a>';
 }
+function reportURL(it){
+  var m = BY[it.code] && BY[it.code].modules ? BY[it.code].modules[it.mod] : null;
+  var body = "Course: " + it.code + "\nTopic: " + (m ? m[0] : "Topic " + (it.mod + 1)) + "\n\nQuestion: " + it.q + "\n";
+  if (it.t === "mcq") body += it.opts.map(function(o, k){ return "ABCD"[k] + ". " + o; }).join("\n") + "\n\nMarked answer: " + "ABCD"[it.ans];
+  else body += "\nMarked answer: " + it.acc.join(" / ");
+  var cut = function(t, n){ var a = Array.from(t); return a.length > n ? a.slice(0, n).join("") + "…" : t; };
+  body = cut(body, 1500);
+  body += "\n\nWhat is wrong:\n";
+  return "https://github.com/Victorralp/noun-study-desk/issues/new?title=" + encodeURIComponent("Wrong question: " + it.code + " – " + cut(it.q, 60)) + "&body=" + encodeURIComponent(body);
+}
 function resultHTML(){
   var a = X.attempt, g = grade(a.pct), one = X.codes.length === 1 ? X.codes[0] : null;
   var h = '<a class="btn small back-home" href="#/">← Home</a><div class="page-head"><h1>Your result' + (one ? " · " + esc(one) : "") + '</h1></div>';
@@ -702,17 +774,24 @@ function resultHTML(){
     h += '<tr><td><span class="mono">' + esc(p[0]) + '</span> · ' + esc(m ? m[0] : "Topic " + (+p[1] + 1)) + '</td><td class="mono">' + v[0] + '/' + v[1] + '</td><td><div class="bar"><i style="width:' + pc + '%;background:' + (pc < 50 ? "var(--bad)" : "var(--accent)") + '"></i></div></td></tr>';
   });
   h += '</tbody></table></div></section>';
-  var f = view.filter || "all";
-  h += '<section><div class="row sec-head"><h2>Review answers</h2><div class="row"><button class="btn small ' + (f === "all" ? "primary" : "") + '" data-filter="all" aria-pressed="' + (f === "all") + '">All</button><button class="btn small ' + (f === "wrong" ? "primary" : "") + '" data-filter="wrong" aria-pressed="' + (f === "wrong") + '">Wrong only (' + (a.total - a.correct) + ')</button></div></div>';
+  var f = view.filter || "all", uns = X.unsure || [], flg = X.flag || [], tm = X.time || [];
+  var nUns = uns.filter(Boolean).length, nFlg = flg.filter(Boolean).length;
+  var avg = tm.length ? tm.reduce(function(p, q){ return p + q; }, 0) / tm.length : 0, slow = Math.max(60000, 2 * avg);
+  var fb = function(key, label){ return '<button class="btn small ' + (f === key ? "primary" : "") + '" data-filter="' + key + '" aria-pressed="' + (f === key) + '">' + label + '</button>'; };
+  h += '<section><div class="row sec-head"><h2>Review answers</h2><div class="row">' + fb("all", "All") + fb("wrong", "Wrong only (" + (a.total - a.correct) + ")") + (nUns ? fb("unsure", "Not sure (" + nUns + ")") : "") + (nFlg ? fb("flag", "Flagged (" + nFlg + ")") : "") + '</div></div>';
+  if (nUns){ var uRight = X.res.filter(function(ok, k){ return ok && uns[k]; }).length; h += '<p class="muted small-t">You marked ' + nUns + ' question' + (nUns === 1 ? "" : "s") + ' as not sure and got ' + uRight + ' of them right.</p>'; }
   X.items.forEach(function(it, k){
-    var ok = X.res[k]; if (f === "wrong" && ok) return;
+    var ok = X.res[k];
+    if (f === "wrong" && ok || f === "unsure" && !uns[k] || f === "flag" && !flg[k]) return;
     var given = X.ans[k], yours, right;
     if (it.t === "mcq"){ yours = given === null ? "No answer" : "ABCD"[given] + ". " + it.opts[given]; right = "ABCD"[it.ans] + ". " + it.opts[it.ans]; }
     else { yours = given ? given : "No answer"; right = it.acc[0]; }
-    h += '<div class="rv ' + (ok ? "" : "wrong") + '"><div class="qnum">Q' + (k + 1) + ' · ' + esc(it.code) + ' · ' + (ok ? "Correct" : "Wrong") + (it.pq ? ' <span class="tag pq">Past question</span>' : "") + '</div><div class="rv-q">' + esc(it.q) + '</div>';
+    var t = Math.round((tm[k] || 0) / 1000);
+    h += '<div class="rv ' + (ok ? "" : "wrong") + '"><div class="qnum">Q' + (k + 1) + ' · ' + esc(it.code) + ' · ' + (ok ? "Correct" : "Wrong") + (tm.length ? ' · <span class="rv-time">' + (t >= 60 ? Math.floor(t / 60) + "m " + (t % 60) + "s" : t + "s") + '</span>' : "") + (tm[k] > slow ? ' <span class="tag slow">Slow</span>' : "") + (uns[k] ? ' <span class="tag uns">Not sure</span>' : "") + (it.pq ? ' <span class="tag pq">Past question</span>' : "") + '</div><div class="rv-q">' + esc(it.q) + '</div>';
     if (!ok) h += '<div class="small-t">Your answer: <span class="yours">' + esc(yours) + '</span></div>';
     h += '<div class="small-t">Answer: <span class="right">' + esc(right) + '</span>' + (it.t === "fib" && it.acc.length > 1 ? ' <span class="muted">(also accepted: ' + esc(it.acc.slice(1).join(", ")) + ')</span>' : "") + '</div>';
     if (it.exp) h += '<div class="muted small-t">' + esc(it.exp) + '</div>';
+    h += '<a class="rv-report" href="' + reportURL(it) + '" target="_blank" rel="noopener noreferrer" aria-label="Report a problem with question ' + (k + 1) + ' (opens GitHub in a new tab)">Report a problem with this question<span class="sr-only"> (opens GitHub in a new tab)</span></a>';
     h += '</div>';
   });
   return h + '</section>';
@@ -879,10 +958,17 @@ function bind(){
   if (view.name === "exam"){
     $all("[data-opt]").forEach(function(b){ b.onclick = function(){
       if (X.instant && X.locked[X.cur]) return;
-      X.ans[X.cur] = +b.getAttribute("data-opt");
-      if (X.instant){ X.locked[X.cur] = true; render(); return; }
+      var v = +b.getAttribute("data-opt"), st = X.strike[X.cur], si = st.indexOf(v);
+      X.ans[X.cur] = v;
+      if (si >= 0) st.splice(si, 1);
+      if (X.instant) X.locked[X.cur] = true;
+      if (si >= 0 || X.instant){ render(); return; }
       $all("[data-opt]").forEach(function(o){ o.classList.toggle("sel", o === b); o.setAttribute("aria-pressed", String(o === b)); }); refreshNav();
     }; });
+    $all("[data-strike]").forEach(function(b){ b.onclick = function(){ toggleStrike(+b.getAttribute("data-strike")); }; });
+    $("#unsureBtn").onclick = function(){ X.unsure[X.cur] = !X.unsure[X.cur]; this.textContent = X.unsure[X.cur] ? "✓ Not sure" : "Not sure"; this.setAttribute("aria-pressed", String(X.unsure[X.cur])); refreshNav(); };
+    $("#calcBtn").onclick = function(){ calcShow(!calcOpen()); };
+    $("#calcBtn").setAttribute("aria-expanded", String(calcOpen()));
     var fi = $("#fibIn");
     var checkFib = function(){
       if (!X.instant || X.locked[X.cur] || !String(X.ans[X.cur] || "").trim()) return false;
@@ -903,10 +989,66 @@ function bind(){
 
   if (view.name === "result"){
     $all("[data-filter]").forEach(function(b){ b.onclick = function(){ view.filter = b.getAttribute("data-filter"); render(); }; });
-    $("#retry").onclick = function(){ startExam(X.codes, X.items.length, X.minutes, X.kind || "mix", X.instant ? "study" : "exam"); };
+    $("#retry").onclick = function(){
+      var x = X, btn = this; btn.disabled = true; btn.textContent = "Loading…";
+      // After a resumed test the course packs may not be loaded yet.
+      Promise.all(x.codes.map(function(c){ return BY[c] ? BY[c] : ensureCourse(c); })).then(function(){ startExam(x.codes, x.items.length, x.minutes, x.kind || "mix", x.instant ? "study" : "exam"); }, function(){ btn.disabled = false; btn.textContent = "Retake"; modal("Could not load the course", "Check your connection and try again.", [{ label: "OK", cls: "primary" }]); });
+    };
   }
 }
 function next(){ if (X.cur === X.items.length - 1) askSubmit(); else jump(X.cur + 1); }
+function toggleStrike(k){
+  if (X.locked[X.cur]) return;
+  var st = X.strike[X.cur], i = st.indexOf(k);
+  if (i >= 0) st.splice(i, 1); else { st.push(k); if (X.ans[X.cur] === k) X.ans[X.cur] = null; }
+  render();
+  var b = document.querySelector('[data-strike="' + k + '"]'); if (b) b.focus();
+}
+
+/* ---------- on-screen calculator (like the one on the CBT screen) ---------- */
+var CALC = { cur: "0", acc: null, op: null, fresh: true };
+function calcFmt(n){ return isFinite(n) ? String(parseFloat(n.toPrecision(12))) : "Error"; }
+function calcRun(a, op, b){ return op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : b; }
+function calcOpen(){ var c = document.getElementById("calc"); return !!(c && !c.hidden); }
+function calcPanel(){
+  var c = document.getElementById("calc"); if (c) return c;
+  c = document.createElement("div"); c.id = "calc"; c.className = "calc"; c.hidden = true;
+  c.setAttribute("role", "dialog"); c.setAttribute("aria-label", "Calculator");
+  var keys = [["C", "c"], ["⌫", "back"], ["√", "sqrt"], ["÷", "/"], ["7"], ["8"], ["9"], ["×", "*"], ["4"], ["5"], ["6"], ["−", "-"], ["1"], ["2"], ["3"], ["+", "+"], ["±", "neg"], ["0"], ["."], ["=", "="]];
+  var names = { c: "Clear", back: "Delete last digit", sqrt: "Square root", "/": "Divide", "*": "Multiply", "-": "Minus", "+": "Plus", neg: "Change sign", "=": "Equals" };
+  c.innerHTML = '<div class="calc-top"><span class="calc-t">Calculator</span><button type="button" class="calc-x" aria-label="Close calculator">✕</button></div><output class="calc-d" id="calcD" aria-live="polite">0</output><div class="calc-k">' +
+    keys.map(function(k){ var v = k[1] || k[0]; return '<button type="button" data-ck="' + v + '"' + (names[v] ? ' aria-label="' + names[v] + '"' : "") + ' class="' + ("+-*/=".indexOf(v) >= 0 && v.length === 1 ? "op" : "") + '">' + k[0] + '</button>'; }).join("") + '</div>';
+  document.body.appendChild(c);
+  c.querySelector(".calc-x").onclick = function(){ calcShow(false); var b = $("#calcBtn"); if (b) b.focus(); };
+  $all("[data-ck]", c).forEach(function(b){ b.onclick = function(){ calcKey(b.getAttribute("data-ck")); }; });
+  return c;
+}
+function calcShow(on){
+  var c = on ? calcPanel() : document.getElementById("calc");
+  if (c) c.hidden = !on;
+  // keep Previous/Next and the question grid clear of the panel
+  document.body.classList.toggle("calc-open", !!on && !!c);
+  if (on && c) document.body.style.setProperty("--calc-h", c.offsetHeight + "px");
+  var b = $("#calcBtn"); if (b) b.setAttribute("aria-expanded", String(!!on));
+}
+function calcKey(k){
+  var C = CALC;
+  if (C.cur === "Error" && k !== "c" && !/^[0-9.]$/.test(k)) return;
+  if (/^[0-9]$/.test(k)){ C.cur = C.fresh || C.cur === "0" ? k : C.cur === "-0" ? "-" + k : (C.cur.length < 16 ? C.cur + k : C.cur); C.fresh = false; }
+  else if (k === "."){ if (C.fresh){ C.cur = "0."; C.fresh = false; } else if (C.cur.indexOf(".") < 0) C.cur += "."; }
+  else if (k === "c"){ C.cur = "0"; C.acc = null; C.op = null; C.fresh = true; }
+  else if (k === "back"){ if (!C.fresh){ C.cur = C.cur.length > 1 ? C.cur.slice(0, -1) : "0"; if (C.cur === "-") C.cur = "0"; } }
+  else if (k === "neg"){ if (C.fresh && C.op){ C.cur = "-0"; C.fresh = false; } else if (C.cur !== "0") C.cur = C.cur.charAt(0) === "-" ? C.cur.slice(1) : "-" + C.cur; }
+  else if (k === "sqrt"){ C.cur = calcFmt(Math.sqrt(parseFloat(C.cur))); C.fresh = true; }
+  else if ("+-*/=".indexOf(k) >= 0){
+    var n = parseFloat(C.cur);
+    if (C.op && C.acc !== null && (!C.fresh || k === "=")){ n = calcRun(C.acc, C.op, n); C.cur = calcFmt(n); }
+    C.acc = C.cur === "Error" ? null : parseFloat(C.cur);
+    C.op = k === "=" || C.cur === "Error" ? null : k; C.fresh = true; // after Error the next digit starts a new sum
+  }
+  if (C.cur === "NaN") C.cur = "Error";
+  var d = document.getElementById("calcD"); if (d) d.textContent = C.cur;
+}
 
 document.addEventListener("keydown", function(e){
   if ($("#modalRoot").firstChild || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -921,12 +1063,31 @@ document.addEventListener("keydown", function(e){
   }
   if (view.name !== "exam" || !X || X.done) return;
   if (e.target && e.target.getAttribute && e.target.getAttribute("role") === "tab") return;
+  if (calcOpen()){
+    var ck = /^[0-9.+\-*\/=]$/.test(e.key) ? e.key : e.key === "Enter" && tag !== "BUTTON" ? "=" : e.key === "Backspace" ? "back" : e.key === "Escape" ? "esc" : null;
+    if (ck){ e.preventDefault(); if (ck === "esc"){ calcShow(false); var cb = $("#calcBtn"); if (cb) cb.focus(); } else calcKey(ck); return; }
+  }
   var it = X.items[X.cur];
   if (it.t === "mcq" && k.length === 1 && "abcd".indexOf(k) >= 0){
-    var idx = "abcd".indexOf(k); if (idx < it.opts.length){ var b = document.querySelector('[data-opt="' + idx + '"]'); if (b) b.click(); }
+    var idx = "abcd".indexOf(k);
+    if (idx < it.opts.length){
+      if (e.shiftKey){ e.preventDefault(); toggleStrike(idx); return; }
+      var b = document.querySelector('[data-opt="' + idx + '"]'); if (b) b.click();
+    }
   } else if (k === "n" || k === "arrowright"){ next(); }
   else if (k === "p" || k === "arrowleft"){ jump(X.cur - 1); }
   else if (k === "f"){ $("#flagBtn").click(); }
+  else if (k === "u"){ $("#unsureBtn").click(); }
+  else if (k === "s"){ e.preventDefault(); askSubmit(); }
+  else if (k === "r"){
+    if (X.locked[X.cur] || X.ans[X.cur] === null) return;
+    X.ans[X.cur] = null; render();
+  }
+});
+window.addEventListener("pagehide", saveRun);
+document.addEventListener("visibilitychange", function(){
+  if (document.visibilityState === "hidden") saveRun();
+  else if (X && !X.done) X.qAt = Date.now();
 });
 
 /* ---------- install: real prompt where the browser offers one, steps on iPhone, nothing elsewhere ---------- */
@@ -958,4 +1119,5 @@ if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)){
 
 view = viewFromHash();
 render();
+offerResume();
 })();
