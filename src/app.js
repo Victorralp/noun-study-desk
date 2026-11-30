@@ -314,13 +314,15 @@ function courseCard(code, title, o){
   title = title || (PACKS[code] && PACKS[code][0]) || "";
   var t = hasTest(code), mat = materialFor(code), pq = pqFiles(code);
   var h = '<div class="card course"><div class="row cc-top"><span class="code">' + esc(code) + '</span>' + saveBtn(code, title) + '</div>';
-  h += '<h3 class="title">' + (title ? esc(title) : '<span class="muted">Title not on file</span>') + '</h3>';
+  if (title) h += '<h3 class="title">' + esc(title) + '</h3>';
   if (o.mine && t){ var b = bestScore(code); h += '<div class="muted small-t">Best score: ' + (b === null ? "no test yet" : b + "%") + '</div><div class="bar"><i style="width:' + (b || 0) + '%"></i></div>'; }
   h += '<div class="foot">';
   h += t ? '<button class="btn primary" data-test="' + esc(code) + '">Start practice test</button>' : '<span class="tag soon">Practice test coming soon</span>';
-  if (PACKS[code]) h += '<a class="btn" href="#/course/' + code + '/' + defaultTab(code) + '">Notes &amp; flashcards</a>';
-  if (mat) h += '<a class="btn" href="#/read/' + esc(code) + '">Read material</a>';
-  if (pq && !o.lib) h += '<a class="btn" href="#/library/' + esc(code) + '">Past questions</a>';
+  var sec = '';
+  if (PACKS[code]) sec += '<a class="btn" href="#/course/' + code + '/' + defaultTab(code) + '" aria-label="Notes and flashcards for ' + esc(code) + '">Notes</a>';
+  if (mat) sec += '<a class="btn" href="#/read/' + esc(code) + '" aria-label="Read course material for ' + esc(code) + '">Material</a>';
+  if (pq && !o.lib) sec += '<a class="btn" href="#/library/' + esc(code) + '" aria-label="Past questions for ' + esc(code) + '">Past papers</a>';
+  if (sec) h += '<div class="sec-row">' + sec + '</div>';
   h += '</div>';
   if (pq && o.lib) h += '<details class="pq"' + (o.open ? " open" : "") + '><summary>Past questions (' + pq.files.length + ')</summary><ul class="pq-files">' + pqList(pq.files) + '</ul></details>';
   return h + '</div>';
@@ -380,7 +382,7 @@ function homeHTML(){
   h += '<ol class="steps"><li><b>Type your course code</b> below, for example <span class="mono">GST101</span>.</li><li>Tap <b>Start practice test</b>, then pick <b>Real exam mode</b> (timed) or <b>Study mode</b>.</li><li>See your score and the <b>right answer</b> to every question.</li></ol>';
   h += '<label class="f big-search"><span>Your course code or title</span><input type="search" id="gQ" autocomplete="off" autocapitalize="characters" enterkeyhint="search" placeholder="e.g. GST101"></label>';
   h += '<div class="common"><span class="muted">Courses every student takes:</span>' + COMMON.map(function(k){ return '<button class="chip-btn" data-pick="' + k + '">' + k + '</button>'; }).join("") + '</div>';
-  h += '<p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut"></div></div>';
+  h += '</div><p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut" class="g-out"></div>';
   h += '<section id="mineSec">' + mineHTML() + '</section>';
   if (S.attempts.length) h += '<section><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
   h += '<section><details class="card small faq"><summary aria-expanded="false"><h2>Questions people ask</h2></summary>';
@@ -389,7 +391,7 @@ function homeHTML(){
   h += '<p class="muted"><b>Where do the questions come from?</b> From the course material for each course, plus real past questions where we have them. Always check with your own course material.</p>';
   h += '<p class="muted"><b>Can I use it without data?</b> After your first visit, pages you opened also work offline.</p>';
   h += '<p class="muted" style="margin-bottom:0"><b>Is this NOUN\'s website?</b> No. It is a free, unofficial study site made by students.</p></details></section>';
-  h += '<div class="card share-site"><h2 class="h-sm">Know someone writing NOUN exams?</h2><p class="muted">Send them the site. It is free for everyone.</p>' + waBtn("Free practice tests for every NOUN course. Type your course code and start: " + SITE_URL, "Share on WhatsApp") + '</div>';
+  h += '<section><div class="card share-site"><h2 class="h-sm">Know someone writing NOUN exams?</h2><p class="muted">Send them the site. It is free for everyone.</p>' + waBtn("Free practice tests for every NOUN course. Type your course code and start: " + SITE_URL, "Share on WhatsApp") + '</div></section>';
   return h;
 }
 function mineHTML(){

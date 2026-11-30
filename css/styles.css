@@ -383,3 +383,16 @@ body.exam-mode #installBtn{display:none!important}
   .lib-search .f{flex:1 1 100%}
   .cc-top .save{margin-left:auto}
 }
+
+/* layout pass 2026-11-30: card actions, home spacing */
+.course .foot{flex-direction:column;align-items:stretch;gap:8px}
+.course .foot>.btn.primary,.g-courses .foot>.btn.primary{flex:none;width:100%;min-height:48px;font-size:15.5px;white-space:nowrap}
+.course .foot>.tag.soon{align-self:stretch;text-align:center}
+.sec-row{display:flex;gap:6px}
+.course .foot .sec-row .btn,.g-courses .foot .sec-row .btn:not(.small){flex:1 1 0;min-width:0;min-height:44px;padding:0 6px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g-out:not(:empty){margin-top:20px}
+.faq{padding-top:6px;padding-bottom:6px}
+.faq[open]{padding-bottom:16px}
+.g-courses{grid-template-columns:repeat(auto-fill,minmax(290px,1fr))}
+.sec-row{flex-wrap:wrap}
+.course .foot .sec-row .btn,.g-courses .foot .sec-row .btn:not(.small){flex:1 1 auto;padding:0 10px;overflow:visible}
