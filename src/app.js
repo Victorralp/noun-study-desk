@@ -1,0 +1,959 @@
+(function(){
+"use strict";
+/* Course packs load on demand: js/c/CODE.js calls window.STUDY_PACK. PACKS (from the build) lists them:
+   PACKS[code] = [title, units, hasGuide, nQuestions, cat]. */
+var PACKS = window.PACKS || {};
+var BY = {}, GUIDES = {}, SUMMARY = {}, OFFICIAL = {};
+window.STUDY_PACK = function(p){
+  var c = p.course; BY[c.code] = c;
+  if (p.guide) GUIDES[c.code] = p.guide;
+  if (p.summary) SUMMARY[c.code] = p.summary;
+  if (p.official) OFFICIAL[c.code] = p.official;
+};
+// Courses every student takes: one-tap shortcuts on the home page.
+var COMMON = ["GST101", "GST102", "GST104", "GST105", "GST201", "GST202", "GST203", "GST204", "GST301", "GST302"];
+var SITE_URL = "https://victorralp.github.io/noun-study-desk/";
+// New course codes whose material is only online under the older code that covers the same topics.
+var MATERIAL = {
+  COS201: ["CIT215", "Introduction to Programming Language"],
+  IFT211: ["CIT344", "Introduction to Computer Design"],
+  IFT213: ["CIT463", "Introduction to Multimedia Technology"],
+  INS207: ["CIT208", "Information Systems"],
+  PHY108: ["PHY192", "Introductory Physics Practical II"],
+  COS102: ["CIT108", "Problem-Solving Algorithm"],
+  PHY107: ["PHY191", "Introductory Practical Physics I"]
+};
+
+/* ---------- storage (this browser only) ---------- */
+var KEY = "noun-study-desk-v1-guest";
+var S = { attempts: [], known: {}, theme: null, mine: [], mode: "exam" };
+(function(){
+  var old = null;
+  try { old = JSON.parse(localStorage.getItem(KEY) || localStorage.getItem("noun-study-desk-v1") || "null"); } catch(e){}
+  if (old) ["attempts", "known", "theme", "mine", "mode"].forEach(function(k){ if (old[k] != null) S[k] = old[k]; });
+  if (!Array.isArray(S.mine)) S.mine = [];
+  if (!Array.isArray(S.attempts)) S.attempts = [];
+})();
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} }
+
+/* ---------- helpers ---------- */
+function $(s, r){ return (r || document).querySelector(s); }
+function $all(s, r){ return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]; }); }
+function shuffle(a){ a = a.slice(); for (var i = a.length - 1; i > 0; i--){ var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+function norm(s){ return String(s || "").toLowerCase().replace(/\s+/g, " ").trim(); }
+function fibCorrect(given, acc){
+  var n = norm(given); if (!n) return false;
+  var n2 = n.replace(/\.$/, "");
+  return acc.some(function(a){ a = norm(a); return a === n || a === n2; });
+}
+function grade(p){ return p >= 70 ? "A" : p >= 60 ? "B" : p >= 50 ? "C" : p >= 45 ? "D" : p >= 40 ? "E" : "F"; }
+function pct(a, b){ return b ? Math.round(a / b * 100) : 0; }
+function fmtDate(ts){ return new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); }
+function knownList(code){ return S.known[code] || []; }
+function bestScore(code){
+  var b = null;
+  S.attempts.forEach(function(a){ if (a.codes.length === 1 && a.codes[0] === code && (b === null || a.pct > b)) b = a.pct; });
+  return b;
+}
+function decode(s){ try { return decodeURIComponent(s); } catch(e){ return s; } }
+function plural(n, one, many){ return n + " " + (n === 1 ? one : many); }
+var live = document.createElement("p");
+live.className = "sr-only"; live.setAttribute("aria-live", "polite");
+document.body.appendChild(live);
+function announce(msg){ live.textContent = ""; setTimeout(function(){ live.textContent = msg; }, 30); }
+function loadingHTML(msg){
+  return '<div class="skel" role="status"><p class="muted">' + esc(msg) + '</p><div class="sk sk-h"></div><div class="sk"></div><div class="sk"></div><div class="sk sk-s"></div></div>';
+}
+
+/* ---------- data loading (each file fetched once) ---------- */
+var PACKP = {}, LIBP = null, QBP = null, QBX = {}, QB = null;
+function ensureCourse(code){
+  if (BY[code] && !BY[code].gen) return Promise.resolve(BY[code]);
+  if (!PACKS[code]) return Promise.reject(new Error("no pack"));
+  return PACKP[code] || (PACKP[code] = new Promise(function(res, rej){
+    var s = document.createElement("script");
+    s.src = "js/c/" + code + ".js";
+    s.onload = function(){ if (BY[code]) res(BY[code]); else { delete PACKP[code]; rej(new Error("bad pack")); } };
+    s.onerror = function(){ delete PACKP[code]; if (s.parentNode) s.parentNode.removeChild(s); rej(new Error("offline")); };
+    document.head.appendChild(s);
+  }));
+}
+function loadLib(){
+  return LIBP || (LIBP = new Promise(function(res, rej){
+    if (window.LIB) return res(prepLib());
+    var s = document.createElement("script");
+    s.src = "js/library.js";
+    s.onload = function(){ res(prepLib()); };
+    s.onerror = function(){ LIBP = null; if (s.parentNode) s.parentNode.removeChild(s); rej(new Error("offline")); };
+    document.head.appendChild(s);
+  }));
+}
+// One list of every course: the library rows plus any course pack the library lacks.
+function prepLib(){
+  var L = window.LIB;
+  if (L.by) return L;
+  L.by = {};
+  L.c.forEach(function(r){ L.by[r[0]] = r; });
+  Object.keys(PACKS).forEach(function(k){
+    var r = L.by[k];
+    if (!r){ r = [k, PACKS[k][0], [], []]; L.c.push(r); L.by[k] = r; }
+    else if (!r[1]) r[1] = PACKS[k][0];
+  });
+  L.c.sort(function(a, b){ return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+  return L;
+}
+function libFind(code){ var L = window.LIB; return L && L.by ? L.by[code] || null : null; }
+function loadQB(){
+  return QBP || (QBP = fetch("qb/index.json").then(function(r){ if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function(j){ QB = j || {}; return QB; }, function(e){ QBP = null; throw e; }));
+}
+function loadAll(){ return Promise.all([loadLib(), loadQB()]); }
+function loadBank(code){
+  if (BY[code]) return Promise.resolve(BY[code]);
+  var p = (/^[A-Z]+/.exec(code) || [code])[0];
+  return (QBX[p] || (QBX[p] = fetch("qb/p/" + p + ".json").then(function(r){ if (!r.ok) throw new Error(r.status); return r.json(); })
+    .catch(function(e){ delete QBX[p]; throw e; }))).then(function(pk){
+    var b = pk[code]; if (!b) throw new Error("no bank");
+    BY[code] = { code: code, title: b.title || code, units: 0, cat: "", modules: b.modules || [], cards: [], mcq: b.mcq || [], fib: b.fib || [], gen: true };
+    return BY[code];
+  });
+}
+function loadCourse(code){ return PACKS[code] ? ensureCourse(code) : loadBank(code); }
+
+/* ---------- one answer to "does this course have X?" ---------- */
+function hasTest(code){ return !!PACKS[code] || !!(QB && QB[code]); }
+function testSize(code){ return PACKS[code] ? PACKS[code][3] : QB && QB[code] || 0; }
+// Course material: the course's own PDF, or the older course that covers the same topics.
+function materialFor(code){
+  var r = libFind(code);
+  if (r && r[2].length) return { code: code, same: true };
+  var m = MATERIAL[code], o = m && libFind(m[0]);
+  if (o && o[2].length) return { code: m[0], title: m[1], same: false };
+  return null;
+}
+function pqFiles(code){
+  var r = libFind(code), m = materialFor(code);
+  if (r && r[3].length) return { code: code, files: r[3] };
+  var o = m && !m.same ? libFind(m.code) : null;
+  return o && o[3].length ? { code: m.code, files: o[3] } : null;
+}
+function pqCount(c){ return c.mcq.filter(function(m){ return m[5]; }).length + c.fib.filter(function(f){ return f[4]; }).length; }
+function defaultTab(code){ return PACKS[code] && PACKS[code][2] ? "guide" : "notes"; }
+function isMine(code){ return S.mine.some(function(m){ return m[0] === code; }); }
+
+/* ---------- view state + routing (#/ , #/course/GST101/cards, #/library/acc, #/read/GST101, #/exam, #/result) ---------- */
+var view = { name: "home" }, X = null, timerId = null, fc = null, starting = false;
+var TABS = ["guide", "notes", "cards", "practice"];
+function go(v, mod){ view = v; if (view.name !== "exam") stopTimer(); render(true); settle(mod); }
+function settle(mod){
+  var el = mod != null ? document.getElementById("mod-" + mod) : null;
+  if (el) el.scrollIntoView({ block: "start" }); else window.scrollTo(0, 0);
+}
+function hashFor(v){
+  if (v.name === "course") return "#/course/" + v.code + "/" + (v.tab || defaultTab(v.code));
+  if (v.name === "exam" || v.name === "result") return "#/" + v.name;
+  if (v.name === "library") return "#/library" + (v.q ? "/" + encodeURIComponent(v.q) : "");
+  if (v.name === "read") return "#/read/" + v.code + (v.file ? "/" + v.file : "");
+  if (v.name === "notfound") return v.h || "#/";
+  return "#/";
+}
+function viewFromHash(h){
+  var raw = h == null ? location.hash : h;
+  var p = String(raw || "").replace(/^#\/?/, "").split("/"), code = (p[1] || "").toUpperCase();
+  if (!p[0]) return { name: "home" };
+  if (p[0] === "course" && PACKS[code]){
+    var tab = TABS.indexOf(p[2]) >= 0 && (p[2] !== "guide" || PACKS[code][2]) ? p[2] : defaultTab(code);
+    return { name: "course", code: code, tab: tab };
+  }
+  if (p[0] === "library") return { name: "library", q: p[1] ? decode(p[1]) : "" };
+  if (p[0] === "read" && /^[A-Z]{2,4}\d{3}[A-Z]?$/.test(code)) return { name: "read", code: code, file: +p[2] || 0 };
+  // Pages that only make sense mid-test, or no longer exist, reset the address to home.
+  if (p[0] === "exam") return X && !X.done ? { name: "exam" } : { name: "notfound", why: "exam", h: "#/" };
+  if (p[0] === "result") return X && X.done ? { name: "result", filter: "all" } : { name: "notfound", why: "result", h: "#/" };
+  if (p[0] === "timetable") return { name: "notfound", why: "timetable", h: "#/" };
+  if (p[0] === "course") return { name: "notfound", why: "course", code: code, h: raw };
+  return { name: "notfound", why: "page", h: raw };
+}
+function syncHash(push){
+  var h = hashFor(view);
+  if (location.hash === h || (h === "#/" && !location.hash)) return;
+  try { history[push ? "pushState" : "replaceState"](null, "", h); } catch(e){ location.hash = h; }
+}
+window.addEventListener("popstate", function(){
+  var v = viewFromHash();
+  if (view.name === "exam" && X && !X.done && v.name !== "exam"){ syncHash(true); confirmQuit(); return; }
+  if (!(v.name === "course" && view.name === "course" && v.code === view.code)) fc = null;
+  view = v; if (view.name !== "exam") stopTimer(); render(); settle();
+});
+
+/* ---------- clicks: links navigate, [data-test] starts a test, [data-save] saves a course ---------- */
+document.addEventListener("click", function(e){
+  if (e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  var t = e.target.closest ? e.target.closest("a[href],[data-test],[data-save]") : null;
+  if (!t) return;
+  if (t.hasAttribute("data-save")){ e.preventDefault(); toggleSave(t); return; }
+  if (t.hasAttribute("data-test")){ e.preventDefault(); quickTest(t); return; }
+  var href = t.getAttribute("href") || "";
+  if (t.target || href.indexOf("#/") !== 0) return;
+  e.preventDefault();
+  if (view.name === "exam" && X && !X.done){ confirmQuit(); return; }
+  var v = viewFromHash(href);
+  if (!(v.name === "course" && view.name === "course" && v.code === view.code)) fc = null;
+  go(v, t.getAttribute("data-mod"));
+});
+
+/* ---------- theme ---------- */
+function applyTheme(){ if (S.theme) document.documentElement.setAttribute("data-theme", S.theme); else document.documentElement.removeAttribute("data-theme"); }
+applyTheme();
+$("#themeBtn").addEventListener("click", function(){
+  var dark = S.theme ? S.theme === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+  S.theme = dark ? "light" : "dark"; save(); applyTheme();
+  toast(S.theme === "dark" ? "Dark theme on" : "Light theme on");
+});
+
+/* ---------- modal + toast ---------- */
+var closeModal = null, toastId = null;
+function toast(msg){
+  var el = $("#toast"); if (!el) return;
+  el.textContent = msg; el.classList.add("show");
+  clearTimeout(toastId); toastId = setTimeout(function(){ el.classList.remove("show"); }, 2200);
+}
+// Esc or a click on the backdrop closes without running an action. Tab stays inside the dialog.
+function modal(title, body, buttons){
+  if (closeModal) closeModal();
+  var root = $("#modalRoot"), prev = document.activeElement;
+  if (body.charAt(0) !== "<") body = "<p>" + body + "</p>";
+  root.innerHTML = '<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><h2 id="modalTitle">' + esc(title) + '</h2><div class="modal-body">' + body + '</div><div class="row modal-acts"></div></div></div>';
+  var row = $(".modal-acts", root);
+  function onKey(e){
+    if (e.key === "Escape"){ e.preventDefault(); close(); }
+    else if (e.key === "Tab"){
+      var bs = row.querySelectorAll("button"), at = Math.max(0, Array.prototype.indexOf.call(bs, document.activeElement));
+      e.preventDefault(); bs[(at + (e.shiftKey ? -1 : 1) + bs.length) % bs.length].focus();
+    }
+  }
+  function close(fn){
+    document.removeEventListener("keydown", onKey, true);
+    root.innerHTML = ""; closeModal = null;
+    if (fn) fn(); else if (prev && document.contains(prev)) prev.focus();
+  }
+  closeModal = close;
+  document.addEventListener("keydown", onKey, true);
+  $(".modal-bg", root).onclick = function(e){ if (e.target === this) close(); };
+  buttons.forEach(function(b){
+    var el = document.createElement("button");
+    el.className = "btn " + (b.cls || ""); el.textContent = b.label;
+    el.onclick = function(){ close(b.fn); };
+    row.appendChild(el);
+  });
+  var last = row.lastChild; if (last) last.focus();
+}
+
+/* ---------- render ---------- */
+var TITLES = { home: "Home", exam: "Practice test", result: "Your result", library: "All courses", notfound: "Page not found" };
+function render(push){
+  syncHash(push);
+  var t = view.name === "course" ? view.code + " · " + PACKS[view.code][0] : view.name === "read" ? view.code + " · Course material" : TITLES[view.name];
+  document.title = t + " · Study Desk (unofficial)";
+  document.body.classList.toggle("exam-mode", view.name === "exam");
+  var here = view.name === "library" || view.name === "read" ? "library" : view.name === "home" ? "home" : "";
+  $all("#nav a").forEach(function(a){ if (a.getAttribute("data-nav") === here) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  var app = $("#app");
+  if (view.name === "course" && !BY[view.code]){
+    var v = view;
+    app.innerHTML = loadingHTML("Loading course notes…");
+    ensureCourse(v.code).then(function(){ if (view === v) render(); }, function(){
+      if (view !== v) return;
+      app.innerHTML = '<div class="card nf"><h1>Could not load ' + esc(v.code) + '</h1><p class="muted">Check your connection and try again.</p><div class="row"><button class="btn primary" id="retryLoad">Try again</button><a class="btn" href="#/">Go back home</a></div></div>';
+      $("#retryLoad").onclick = function(){ render(); };
+    });
+    return;
+  }
+  if (view.name === "home") app.innerHTML = homeHTML();
+  else if (view.name === "course") app.innerHTML = courseHTML();
+  else if (view.name === "exam") app.innerHTML = examHTML();
+  else if (view.name === "result") app.innerHTML = resultHTML();
+  else if (view.name === "library") app.innerHTML = libraryHTML();
+  else if (view.name === "read") app.innerHTML = readHTML();
+  else app.innerHTML = notFoundHTML();
+  bind();
+}
+
+/* ===== NOT FOUND (unknown links, old timetable link, a test that already ended) ===== */
+var NF = {
+  exam: ["No test running", "This test has ended or was closed. Start a new one from the home page."],
+  result: ["No result to show", "Results show right after you finish a test. Start a new test from the home page."],
+  timetable: ["The timetable page is gone", "Check your exam dates on your student portal. You can still practise every course here."],
+  course: ["Course not found", "We don't have notes for this course yet. Search for it on the home page to practise or read its material."],
+  page: ["Page not found", "This link doesn't go anywhere on Study Desk."]
+};
+function notFoundHTML(){
+  var m = NF[view.why] || NF.page;
+  return '<div class="card nf"><h1>' + esc(m[0]) + '</h1><p class="muted">' + esc(m[1]) + '</p><a class="btn primary" href="#/">Go back home</a></div>';
+}
+
+/* ===== shared course card (home + library) ===== */
+function saveLabel(code, on){ return (on ? "★ Saved" : "☆ Save") + '<span class="sr-only"> ' + esc(code) + '</span>'; }
+function saveBtn(code, title){
+  var on = isMine(code);
+  return '<button class="btn small ghost save" data-save="' + esc(code) + '" data-title="' + esc(title) + '" aria-pressed="' + on + '">' + saveLabel(code, on) + '</button>';
+}
+function paperName(p, i){
+  var n = decode(p), s = "Past Paper " + (i + 1), y = /(?:^|\D)((?:19|20)\d\d)[_ -]([12])(?!\d)/.exec(n);
+  if (y) s += " — " + y[1] + ", Semester " + y[2];
+  if (/mcq|fbq|fib|obj/i.test(n)) s += " — Objective & Fill-in";
+  return s + " (PDF)";
+}
+function pqList(files){
+  var L = window.LIB;
+  return files.map(function(p, i){ return '<li><a href="' + esc(L.pq + p) + '" target="_blank" rel="noopener noreferrer">' + esc(paperName(p, i)) + '</a></li>'; }).join("");
+}
+function courseCard(code, title, o){
+  o = o || {};
+  title = title || (PACKS[code] && PACKS[code][0]) || "";
+  var t = hasTest(code), mat = materialFor(code), pq = pqFiles(code);
+  var h = '<div class="card course"><div class="row cc-top"><span class="code">' + esc(code) + '</span>' + saveBtn(code, title) + '</div>';
+  h += '<h3 class="title">' + (title ? esc(title) : '<span class="muted">Title not on file</span>') + '</h3>';
+  if (o.mine && t){ var b = bestScore(code); h += '<div class="muted small-t">Best score: ' + (b === null ? "no test yet" : b + "%") + '</div><div class="bar"><i style="width:' + (b || 0) + '%"></i></div>'; }
+  h += '<div class="foot">';
+  h += t ? '<button class="btn primary" data-test="' + esc(code) + '">Start practice test</button>' : '<span class="tag soon">Practice test coming soon</span>';
+  if (PACKS[code]) h += '<a class="btn" href="#/course/' + code + '/' + defaultTab(code) + '">Notes &amp; flashcards</a>';
+  if (mat) h += '<a class="btn" href="#/read/' + esc(code) + '">Read material</a>';
+  if (pq && !o.lib) h += '<a class="btn" href="#/library/' + esc(code) + '">Past questions</a>';
+  h += '</div>';
+  if (pq && o.lib) h += '<details class="pq"' + (o.open ? " open" : "") + '><summary>Past questions (' + pq.files.length + ')</summary><ul class="pq-files">' + pqList(pq.files) + '</ul></details>';
+  return h + '</div>';
+}
+function toggleSave(b){
+  var code = b.getAttribute("data-save"), on = isMine(code);
+  if (on) S.mine = S.mine.filter(function(m){ return m[0] !== code; });
+  else S.mine.push([code, b.getAttribute("data-title") || ""]);
+  save();
+  toast(on ? code + " removed from My courses" : code + " saved to My courses");
+  $all('[data-save="' + code + '"]').forEach(function(x){ x.innerHTML = saveLabel(code, !on); x.setAttribute("aria-pressed", String(!on)); });
+  if (view.name === "home") refreshMine();
+}
+
+/* ---------- starting a test: pick a mode, load questions once, no double starts ---------- */
+function modeHTML(name){
+  var m = S.mode === "study" ? "study" : "exam";
+  return '<fieldset class="mode-pick"><legend>How do you want to practise?</legend>' +
+    '<label><input type="radio" name="' + name + '" value="exam"' + (m === "exam" ? " checked" : "") + '><span><b>Real exam mode</b><small>Timed test — see your score and answers at the end</small></span></label>' +
+    '<label><input type="radio" name="' + name + '" value="study"' + (m === "study" ? " checked" : "") + '><span><b>Study mode</b><small>Show right answer after each question (helps you learn)</small></span></label></fieldset>';
+}
+function modeVal(name){ var r = document.querySelector('input[name="' + name + '"]:checked'); return r ? r.value : "exam"; }
+function quickTest(b){
+  if (starting) return;
+  var code = b.getAttribute("data-test");
+  modal("How do you want to practise " + code + "?",
+    '<p><b>Real exam mode</b><br>Timed test — see your score and answers at the end.</p><p><b>Study mode</b><br>Show right answer after each question (helps you learn).</p>', [
+    { label: "Cancel" },
+    { label: "Study mode", fn: function(){ startTest(code, { mode: "study", btn: b }); } },
+    { label: "Real exam mode", cls: "primary", fn: function(){ startTest(code, { mode: "exam", btn: b }); } }
+  ]);
+}
+// o: { mode, btn, count (0 = all, missing = up to 50), minutes, kind }
+function startTest(code, o){
+  if (starting) return;
+  starting = true;
+  var btn = o.btn, label = btn ? btn.innerHTML : "";
+  if (btn){ btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "Loading questions…"; }
+  announce("Loading questions…");
+  loadCourse(code).then(function(c){
+    starting = false;
+    var total = c.mcq.length + c.fib.length;
+    if (!total) throw new Error("empty");
+    var n = o.count == null ? Math.min(50, total) : o.count;
+    var mins = o.minutes || Math.max(5, Math.round((n || total) * 0.75));
+    startExam([code], n, mins, o.kind || "mix", o.mode);
+  }).catch(function(){
+    starting = false;
+    if (btn && document.contains(btn)){ btn.disabled = false; btn.removeAttribute("aria-busy"); btn.innerHTML = label; }
+    modal("Test not available", "Could not load the questions for " + esc(code) + ". Check your connection and try again.", [{ label: "OK" }]);
+  });
+}
+
+/* ===== HOME ===== */
+function homeHTML(){
+  var h = '<div class="card welcome"><h1>Practise for your exam</h1><p>Free. No sign-up. Works for every NOUN course.</p>';
+  h += '<ol class="steps"><li><b>Type your course code</b> below, for example <span class="mono">GST101</span>.</li><li>Tap <b>Start practice test</b>, then pick <b>Real exam mode</b> (timed) or <b>Study mode</b>.</li><li>See your score and the <b>right answer</b> to every question.</li></ol>';
+  h += '<label class="f big-search"><span>Your course code or title</span><input type="search" id="gQ" autocomplete="off" autocapitalize="characters" enterkeyhint="search" placeholder="e.g. GST101"></label>';
+  h += '<div class="common"><span class="muted">Courses every student takes:</span>' + COMMON.map(function(k){ return '<button class="chip-btn" data-pick="' + k + '">' + k + '</button>'; }).join("") + '</div>';
+  h += '<p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut"></div></div>';
+  h += '<section id="mineSec">' + mineHTML() + '</section>';
+  if (S.attempts.length) h += '<section><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
+  h += '<section><details class="card small faq"><summary aria-expanded="false"><h2>Questions people ask</h2></summary>';
+  h += '<p class="muted"><b>Do I need to log in?</b> No. Nothing you type leaves your phone. Your scores are kept on this phone only.</p>';
+  h += '<p class="muted"><b>What is the difference between the two modes?</b> Real exam mode is timed and shows your score and answers at the end, like the real exam. Study mode shows the right answer after each question so you learn as you go.</p>';
+  h += '<p class="muted"><b>Where do the questions come from?</b> From the course material for each course, plus real past questions where we have them. Always check with your own course material.</p>';
+  h += '<p class="muted"><b>Can I use it without data?</b> After your first visit, pages you opened also work offline.</p>';
+  h += '<p class="muted" style="margin-bottom:0"><b>Is this NOUN\'s website?</b> No. It is a free, unofficial study site made by students.</p></details></section>';
+  h += '<div class="card share-site"><h2 class="h-sm">Know someone writing NOUN exams?</h2><p class="muted">Send them the site. It is free for everyone.</p>' + waBtn("Free practice tests for every NOUN course. Type your course code and start: " + SITE_URL, "Share on WhatsApp") + '</div>';
+  return h;
+}
+function mineHTML(){
+  if (!S.mine.length) return '<p class="muted tip">Tip: tap <b>☆ Save</b> on a course and it stays on this page next time you visit.</p>';
+  if (!window.LIB || !window.LIB.by || !QB) return '<h2>My courses</h2>' + loadingHTML("Loading your courses…");
+  return '<h2>My courses</h2><div class="grid g-courses">' + S.mine.map(function(m){ return courseCard(m[0], m[1], { mine: true }); }).join("") + '</div>';
+}
+function refreshMine(){ var el = $("#mineSec"); if (el) el.innerHTML = mineHTML(); }
+function waBtn(text, label){ return '<a class="btn wa" href="https://wa.me/?text=' + encodeURIComponent(text) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>'; }
+// Search: exact code first, then codes that start with it, then courses with a test.
+function searchCourses(raw, list){
+  var q = norm(raw), qc = q.toUpperCase().replace(/\s+/g, "");
+  if (!q) return list;
+  var hit = list.filter(function(r){ return r[0].indexOf(qc) >= 0 || r[1].toLowerCase().indexOf(q) >= 0; });
+  return hit.sort(function(a, b){
+    return (b[0] === qc) - (a[0] === qc) || (b[0].indexOf(qc) === 0) - (a[0].indexOf(qc) === 0) || hasTest(b[0]) - hasTest(a[0]);
+  });
+}
+function guestFill(){
+  var out = $("#gOut"), inp = $("#gQ"), st = $("#gStatus"); if (!out || !inp) return;
+  var raw = inp.value;
+  if (!norm(raw)){ out.innerHTML = ""; st.textContent = ""; return; }
+  if (!window.LIB || !window.LIB.by || !QB){ out.innerHTML = loadingHTML("Loading the course list…"); return; }
+  var list = searchCourses(raw, window.LIB.c);
+  if (!list.length){
+    st.textContent = "No course found";
+    out.innerHTML = '<div class="empty-res"><p>No course matches “' + esc(raw.trim()) + '”. Check the code on your course form, for example GST101.</p><a class="btn" href="#/library">All courses</a></div>';
+    return;
+  }
+  st.textContent = plural(list.length, "course", "courses") + " found";
+  var more = list.length - 6;
+  out.innerHTML = '<h2 class="sr-only">Search results</h2><div class="grid g-courses">' + list.slice(0, 6).map(function(r){ return courseCard(r[0], r[1]); }).join("") + '</div>' +
+    (more > 0 ? '<p class="muted more-res">' + more + ' more course' + (more === 1 ? " matches" : "s match") + '. Type more of the course code or title to narrow it down.</p>' : "");
+}
+function historyHTML(list){
+  if (!list.length) return '<div class="card empty">No tests yet.</div>';
+  return '<div class="card scroll-x"><table><thead><tr><th>Date</th><th>Course</th><th>Score</th><th>Grade</th></tr></thead><tbody>' + list.map(function(a){
+    var g = grade(a.pct);
+    return '<tr><td>' + fmtDate(a.date) + '</td><td class="mono">' + (a.codes.length > 1 ? "Mixed (" + a.codes.length + ")" : esc(a.codes[0])) + '</td><td class="mono">' + a.correct + '/' + a.total + ' · ' + a.pct + '%</td><td class="mono" style="color:' + (g === "F" ? "var(--bad)" : "var(--good)") + '">' + g + '</td></tr>';
+  }).join("") + '</tbody></table></div>';
+}
+
+/* ===== COURSE ===== */
+function courseHTML(){
+  var c = BY[view.code], tab = view.tab || defaultTab(c.code);
+  if (tab === "guide" && !GUIDES[c.code]) tab = view.tab = "notes";
+  var h = '<a class="btn small back-home" href="#/">← Home</a>';
+  h += '<div class="page-head"><div class="row"><span class="mono code-l">' + esc(c.code) + '</span>' + (c.units ? '<span class="tag">' + plural(c.units, "unit", "units") + '</span>' : "") + (c.cat === "E" ? '<span class="tag e">Elective</span>' : "") + '</div><h1>' + esc(c.title) + '</h1></div>';
+  h += '<div class="tabs" role="tablist" aria-label="' + esc(c.code) + ' sections">';
+  [["guide", "Study guide"], ["notes", "Summary"], ["cards", "Flashcards"], ["practice", c.code === "IFT299" ? "Quiz" : "Practice test"]].filter(function(t){ return t[0] !== "guide" || GUIDES[c.code]; }).forEach(function(t){
+    h += '<button role="tab" id="tab-' + t[0] + '" aria-controls="panel" aria-selected="' + (tab === t[0]) + '" tabindex="' + (tab === t[0] ? 0 : -1) + '" data-ctab="' + t[0] + '" class="' + (tab === t[0] ? "on" : "") + '">' + t[1] + '</button>';
+  });
+  h += '</div>';
+  if (c.note) h += '<div class="notice">' + esc(c.note) + '</div>';
+  h += '<div id="matBar"></div><div id="panel" role="tabpanel" aria-labelledby="tab-' + tab + '">';
+  if (tab === "guide") h += guideHTML(c);
+  else if (tab === "notes") h += notesHTML(c);
+  else if (tab === "cards") h += cardsHTML(c);
+  else h += practiceHTML(c);
+  return h + '</div>';
+}
+function fillMat(){
+  var el = $("#matBar"); if (!el || view.name !== "course") return;
+  var code = view.code, m = materialFor(code), pq = pqFiles(code);
+  if (!m){
+    el.innerHTML = '<div class="notice">' + (code === "IFT299" ? "SIWES is industrial training, so there is no course material to read." : "No course material for " + esc(code) + " is online yet. Check your student portal.") + '</div>';
+    return;
+  }
+  el.innerHTML = '<div class="card read-bar"><div><b>Course material</b><div class="muted small-t">' +
+    (m.same ? "The official material for this course." : "No " + esc(code) + " material is online yet. Read the older course " + esc(m.code) + " · " + esc(m.title) + ", which covers the same topics.") +
+    '</div></div><div class="row"><a class="btn small primary" href="#/read/' + esc(code) + '">Read material</a>' +
+    (pq ? '<a class="btn small" href="#/library/' + esc(pq.code) + '">Past questions</a>' : "") + '</div></div>';
+}
+
+/* ---------- study guide: long-form notes in a small markdown subset ----------
+   # / ## / ### headings, - and 1. lists, | tables |, ~~~ code ~~~, > tip, **bold**, *italic* */
+function mdInline(t){
+  return esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\*(\S(?:.*?\S)?)\*/g, "<i>$1</i>");
+}
+function md(src){
+  var L = src.replace(/\r/g, "").split("\n"), out = [], i = 0, toc = [];
+  while (i < L.length){
+    var l = L[i], m;
+    if (!l.trim()){ i++; continue; }
+    if (/^~~~/.test(l)){ var code = []; i++; while (i < L.length && !/^~~~/.test(L[i])) code.push(L[i++]); i++; out.push('<pre class="g-code">' + esc(code.join("\n")) + '</pre>'); continue; }
+    if ((m = /^(#{1,3}) (.*)/.exec(l))){
+      var lv = m[1].length + 1, id = "g" + out.length;
+      if (m[1].length <= 2) toc.push([id, m[2]]);
+      out.push('<h' + lv + ' id="' + id + '">' + mdInline(m[2]) + '</h' + lv + '>'); i++; continue;
+    }
+    if (/^> /.test(l)){ var q = []; while (i < L.length && /^> /.test(L[i])) q.push(L[i++].slice(2)); out.push('<div class="g-tip">' + mdInline(q.join(" ")) + '</div>'); continue; }
+    if (/^\|/.test(l)){
+      var rows = []; while (i < L.length && /^\|/.test(L[i])) rows.push(L[i++]);
+      rows = rows.filter(function(r){ return !/^\|[\s:|-]+\|$/.test(r); }).map(function(r){ return r.replace(/^\||\|$/g, "").split("|").map(function(x){ return mdInline(x.trim()); }); });
+      out.push('<div class="scroll-x"><table class="g-table"><thead><tr><th>' + rows[0].join("</th><th>") + '</th></tr></thead><tbody>' + rows.slice(1).map(function(r){ return '<tr><td>' + r.join("</td><td>") + '</td></tr>'; }).join("") + '</tbody></table></div>');
+      continue;
+    }
+    if (/^(- |\d+\. )/.test(l)){
+      var ol = /^\d/.test(l), items = [];
+      while (i < L.length && /^(- |\d+\. |  )/.test(L[i])){
+        if (/^  /.test(L[i]) && items.length) items[items.length - 1] += " " + L[i].trim(); else items.push(L[i].replace(/^(- |\d+\. )/, ""));
+        i++;
+      }
+      out.push((ol ? "<ol>" : "<ul>") + items.map(function(x){ return "<li>" + mdInline(x) + "</li>"; }).join("") + (ol ? "</ol>" : "</ul>")); continue;
+    }
+    var para = []; while (i < L.length && L[i].trim() && !/^(#|> |\||- |\d+\. |~~~)/.test(L[i])) para.push(L[i++]);
+    out.push("<p>" + mdInline(para.join(" ")) + "</p>");
+  }
+  return { html: out.join(""), toc: toc };
+}
+function nextBtns(){ return '<div class="row next-btns"><button class="btn" data-ctab="cards">Flashcards</button><button class="btn primary" data-ctab="practice">Start practice test</button></div>'; }
+function guideHTML(c){
+  var g = md(GUIDES[c.code]);
+  return '<div class="guide-wrap"><nav class="g-toc card" aria-label="Contents"><b>Contents</b><ol>' + g.toc.map(function(x){ return '<li><a href="#' + x[0] + '" data-goto="' + x[0] + '">' + mdInline(x[1]) + '</a></li>'; }).join("") + '</ol></nav><article class="guide card">' + g.html + nextBtns() + '</article></div>';
+}
+function paras(s){
+  return s.split("\n").map(function(l){ return l.trim(); }).filter(Boolean).map(function(l){
+    return l.charAt(0) === "•" ? '<li>' + esc(l.slice(1).trim()) + '</li>' : '<p>' + esc(l) + '</p>';
+  }).join("").replace(/(<li>[\s\S]*?<\/li>)(?!<li>)/g, "$1</ul>").replace(/(^|<\/p>|<\/ul>)<li>/g, "$1<ul><li>");
+}
+function officialHTML(c){
+  var parts = OFFICIAL[c.code];
+  if (!parts) return "";
+  return parts.map(function(p){
+    var exact = p.src.indexOf(c.code) === 0;
+    var h = '<div class="card off-src"><div class="qnum">From the course text</div><h3>' + esc(p.src) + '</h3><p class="muted small-t">' +
+      (exact ? 'Unit summaries and conclusions copied word for word from the official course material.' :
+        'The new ' + esc(c.code) + ' text is not online yet, so this is the older text that covered the same topics. Wording is official; check unit order against your own course outline.') + '</p></div>';
+    var n = 0;
+    return h + p.units.map(function(u){
+      var over = u.t === "Course overview";
+      if (!over) n++;
+      var b = '<details class="card off-unit"' + (over ? ' open' : '') + '><summary><span class="qnum">' + (over ? "Overview" : "Unit " + n) + '</span> <b>' + esc(over ? "What the course covers" : u.t) + '</b></summary>';
+      if (u.s) b += '<h4>Summary</h4>' + paras(u.s);
+      if (u.c) b += '<h4>Conclusion</h4>' + paras(u.c);
+      if (u.d && u.d.length) b += '<h4>Key definitions</h4><ul class="defs">' + u.d.map(function(d){ return '<li>' + esc(d.replace(/\n•\s*/g, " ")) + '</li>'; }).join("") + '</ul>';
+      return b + '</details>';
+    }).join("");
+  }).join("");
+}
+function notesHTML(c){
+  var off = officialHTML(c), h = "";
+  if (off) h += '<div class="row sec-head"><h2>From the course text</h2><button class="btn small" id="offAll">Open all units</button></div><div class="official">' + off + '</div>';
+  h += '<h2 class="sec-h">Key points</h2><div class="notes grid">' + (SUMMARY[c.code] || c.modules).map(function(m, i){
+    return '<div class="card mod" id="mod-' + i + '"><div class="qnum">Module ' + (i + 1) + '</div><h3>' + esc(m[0]) + '</h3><ul>' + m[1].map(function(p){ return '<li>' + esc(p) + '</li>'; }).join("") + '</ul></div>';
+  }).join("") + '</div>' + nextBtns();
+  return h;
+}
+function initFc(c, onlyUnknown){
+  var known = knownList(c.code);
+  var order = c.cards.map(function(_, i){ return i; }).filter(function(i){ return !onlyUnknown || known.indexOf(i) < 0; });
+  fc = { code: c.code, order: order, pos: 0, flip: false, onlyUnknown: !!onlyUnknown };
+}
+function cardsHTML(c){
+  if (!fc || fc.code !== c.code) initFc(c, false);
+  var known = knownList(c.code);
+  var h = '<h2 class="sr-only">Flashcards</h2><div class="row fc-head"><span class="muted">Known ' + known.length + ' of ' + c.cards.length + '</span><span class="row">';
+  h += '<button class="btn small" id="fcShuffle">Shuffle</button><button class="btn small" id="fcMode">' + (fc.onlyUnknown ? "Show all cards" : "Only cards I don't know") + '</button><button class="btn small" id="fcReset">Reset known</button></span></div>';
+  if (!fc.order.length || fc.pos >= fc.order.length){
+    return h + '<div class="card empty"><h3>' + (fc.order.length ? "Deck finished" : "You know every card") + '</h3><p>Known ' + known.length + ' of ' + c.cards.length + '.</p><button class="btn primary" id="fcAgain">Go again</button></div>';
+  }
+  var i = fc.order[fc.pos], card = c.cards[i];
+  h += '<div class="fc-stage"><div class="fc ' + (fc.flip ? "flip" : "") + '" id="fcCard" tabindex="0" role="button" aria-label="Flip card"><div class="face"><div class="qnum">' + (fc.pos + 1) + ' / ' + fc.order.length + '</div><div class="term">' + esc(card[0]) + '</div><div class="hint">Tap to flip</div></div><div class="face back"><div class="def">' + esc(card[1]) + '</div><div class="hint">' + esc(card[0]) + '</div></div></div>';
+  h += '<div class="row fc-actions"><button class="btn" id="fcPrev" aria-label="Previous card" ' + (fc.pos ? "" : "disabled") + '>←</button><button class="btn danger" id="fcNo">Still learning</button><button class="btn primary" id="fcYes">I know it</button></div><p class="keys-hint"><span class="kbd">Space</span> flip · <span class="kbd">1</span> still learning · <span class="kbd">2</span> know it · <span class="kbd">←</span> back</p></div>';
+  return h;
+}
+function practiceHTML(c){
+  var n = c.mcq.length + c.fib.length, pq = pqCount(c);
+  var h = '<div class="grid g-2"><div class="card"><h2>Start a practice test</h2><p class="muted small-t">' + plural(c.mcq.length, "multiple-choice", "multiple-choice") + ' and ' + c.fib.length + ' fill-in-the-gap questions' + (pq ? ', including <b>' + pq + ' real past questions</b>' : "") + '.</p>';
+  h += modeHTML("pMode");
+  h += '<div class="grid g-form">';
+  h += '<label class="f">Questions<select id="pCount"><option value="10">10</option><option value="20">20</option>' + (n >= 50 ? '<option value="50" selected>50</option>' : "") + (n >= 100 ? '<option value="100">100</option>' : "") + '<option value="0"' + (n >= 50 ? "" : " selected") + '>All (' + n + ')</option></select></label>';
+  h += '<label class="f">Minutes<input type="number" id="pMin" inputmode="numeric" min="1" max="180" value="' + Math.max(5, Math.round((n >= 50 ? 50 : n) * 0.75)) + '"></label>';
+  h += '<label class="f span-2">Question type<select id="pKind"><option value="mix">Multiple choice + fill-in-the-gap</option><option value="mcq">Multiple choice only</option><option value="fib">Fill-in-the-gap only</option>' + (pq ? '<option value="pq">Past questions only (' + pq + ')</option><option value="orig">New practice questions only</option>' : "") + '</select></label>';
+  h += '</div><button class="btn primary block" id="pStart">Start practice test</button></div>';
+  h += '<div class="card"><h2>Tips for the exam</h2><ul class="tips"><li>Answer every question. There is no penalty for a wrong answer.</li><li>Fill-in-the-gap is marked by computer, so spelling must be exact.</li><li>Flag hard questions and come back to them using the number grid.</li><li class="keys-hint">Keys: <span class="kbd">A</span>–<span class="kbd">D</span> pick an option, <span class="kbd">N</span>/<span class="kbd">P</span> or the arrow keys move between questions, <span class="kbd">F</span> flags.</li></ul></div></div>';
+  var mine = S.attempts.filter(function(a){ return a.codes.length === 1 && a.codes[0] === c.code; }).slice(-8).reverse();
+  h += '<section><h2>Your ' + esc(c.code) + ' tests</h2>' + historyHTML(mine) + '</section>';
+  return h;
+}
+
+/* ===== EXAM ===== */
+function startExam(codes, count, minutes, kind, mode){
+  var items = [];
+  codes.forEach(function(code){
+    var c = BY[code];
+    var keep = function(isPq){ return kind === "pq" ? isPq : kind === "orig" ? !isPq : true; };
+    if (kind !== "fib") c.mcq.forEach(function(m){
+      if (!keep(!!m[5])) return;
+      var order = shuffle(m[2].map(function(_, i){ return i; }));
+      items.push({ t: "mcq", code: code, mod: m[0], q: m[1], opts: order.map(function(i){ return m[2][i]; }), ans: order.indexOf(m[3]), exp: m[4] || "", pq: !!m[5] });
+    });
+    if (kind !== "mcq") c.fib.forEach(function(f){ if (keep(!!f[4])) items.push({ t: "fib", code: code, mod: f[0], q: f[1], acc: f[2], exp: f[3] || "", pq: !!f[4] }); });
+  });
+  if (!items.length){ modal("No questions", "There are no questions of that type for this course. Pick another question type.", [{ label: "OK" }]); return; }
+  items = shuffle(items);
+  if (count && count < items.length) items = items.slice(0, count);
+  items.sort(function(a, b){ return (a.t === "fib") - (b.t === "fib"); });
+  minutes = Math.max(1, Math.min(180, +minutes || 30));
+  mode = mode === "study" ? "study" : "exam";
+  S.mode = mode; save();
+  X = { codes: codes, kind: kind, items: items, ans: items.map(function(){ return null; }), flag: items.map(function(){ return false; }), locked: items.map(function(){ return false; }), instant: mode === "study", cur: 0, minutes: minutes, start: Date.now(), endAt: Date.now() + minutes * 60000, done: false };
+  go({ name: "exam" });
+  startTimer();
+}
+function examTitle(){ var c = BY[X.codes[0]]; return X.codes.length > 1 ? "Mixed test · " + X.codes.length + " courses" : X.codes[0] + " · " + (c ? c.title : ""); }
+function examHTML(){
+  var it = X.items[X.cur], i = X.cur, n = X.items.length, answered = X.ans.filter(function(a){ return a !== null && a !== ""; }).length;
+  var h = '<h1 class="sr-only">Practice test: ' + esc(examTitle()) + '</h1>';
+  h += '<div class="exam-bar"><strong class="eb-title">' + esc(examTitle()) + '</strong><span class="tag eb-mode">' + (X.instant ? "Study mode" : "Real exam mode") + '</span><span class="spacer"></span>';
+  h += '<span class="eb-count" aria-label="Answered"><span id="ansCount">' + answered + '</span>/' + n + '<span class="eb-lbl"> answered</span></span>';
+  h += '<span class="timer" id="timer" role="timer" aria-label="Time left">--:--</span><button class="btn small primary" id="submitBtn">Finish</button><button class="btn small" id="quitBtn">Quit</button>';
+  h += '<div class="bar"><i id="ansBar" style="width:' + pct(answered, n) + '%"></i></div></div>';
+  h += '<div class="exam"><div class="card">';
+  h += '<div class="row q-head"><h2 class="qnum">Question ' + (i + 1) + ' of ' + n + ' · ' + (it.t === "mcq" ? "Multiple choice" : "Fill in the gap") + (X.codes.length > 1 ? " · " + esc(it.code) : "") + (it.pq ? ' <span class="tag pq">Past question</span>' : "") + '</h2><button class="btn small" id="flagBtn" aria-pressed="' + X.flag[i] + '">' + (X.flag[i] ? "Unflag" : "Flag for review") + '</button></div>';
+  h += '<div class="qtext">' + esc(it.q) + '</div>';
+  var lock = X.instant && X.locked[i];
+  if (it.t === "mcq"){
+    h += '<div class="opts" role="group" aria-label="Options">' + it.opts.map(function(o, k){
+      var cls = X.ans[i] === k ? "sel" : "";
+      if (lock) cls = k === it.ans ? "right" : X.ans[i] === k ? "wrong" : "dim";
+      return '<button class="opt ' + cls + '" data-opt="' + k + '" aria-pressed="' + (X.ans[i] === k) + '"' + (lock ? ' aria-disabled="true"' : "") + '><span class="k">' + "ABCD"[k] + '</span><span>' + esc(o) + '</span></button>';
+    }).join("") + '</div>';
+  } else {
+    h += '<div class="fib"><input type="text" id="fibIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type your answer" value="' + esc(X.ans[i] || "") + '" aria-label="Your answer"' + (lock ? " readonly" : "") + '>' + (X.instant && !lock ? '<button class="btn primary" id="fibCheck">Check</button>' : "") + '</div><p class="muted small-t">Type one word or short phrase. Check your spelling.' + (X.instant && !lock ? " Press Enter to check." : "") + '</p>';
+  }
+  if (lock){
+    var ok = it.t === "mcq" ? X.ans[i] === it.ans : fibCorrect(X.ans[i], it.acc);
+    var right = it.t === "mcq" ? "ABCD"[it.ans] + ". " + it.opts[it.ans] : it.acc[0];
+    h += '<div class="fb ' + (ok ? "ok" : "no") + '" role="status"><b>' + (ok ? "Correct" : "Wrong") + '</b>' + (ok ? "" : ' · Answer: ' + esc(right)) + (it.exp ? '<div class="fb-exp">' + esc(it.exp) + '</div>' : "") + '</div>';
+  }
+  h += '<div class="q-actions"><button class="btn" id="prevQ" ' + (i ? "" : "disabled") + '>← Previous</button><button class="btn ' + (i === n - 1 ? "primary" : "") + '" id="nextQ">' + (i === n - 1 ? "Finish" : "Next →") + '</button></div>';
+  h += '</div><div class="card q-side"><h2 class="h-sm">Questions</h2><div class="nav-grid" id="navGrid">' + navButtons() + '</div>';
+  h += '<div class="legend"><span><i style="background:var(--accent-soft);border-color:var(--accent)"></i>Answered</span><span><i></i>Not answered</span><span><i style="background:var(--warn);border-radius:50%;border:0"></i>Flagged</span></div></div></div>';
+  h += '<p class="keys-hint"><span class="kbd">A</span>–<span class="kbd">D</span> answer · <span class="kbd">←</span> <span class="kbd">→</span> move · <span class="kbd">F</span> flag</p>';
+  return h;
+}
+function navButtons(){
+  return X.items.map(function(_, k){
+    var cls = [], a = X.ans[k] !== null && X.ans[k] !== "";
+    if (a) cls.push("ans");
+    if (k === X.cur) cls.push("cur");
+    if (X.flag[k]) cls.push("flg");
+    return '<button data-q="' + k + '" class="' + cls.join(" ") + '" aria-label="Question ' + (k + 1) + (a ? ", answered" : "") + (X.flag[k] ? ", flagged" : "") + '"' + (k === X.cur ? ' aria-current="true"' : "") + '>' + (k + 1) + '</button>';
+  }).join("");
+}
+function refreshNav(){
+  var g = $("#navGrid"); if (g) g.innerHTML = navButtons();
+  var done = X.ans.filter(function(x){ return x !== null && x !== ""; }).length;
+  var a = $("#ansCount"); if (a) a.textContent = done;
+  var bar = $("#ansBar"); if (bar) bar.style.width = pct(done, X.items.length) + "%";
+  $all("#navGrid [data-q]").forEach(function(b){ b.onclick = function(){ jump(+b.getAttribute("data-q")); }; });
+}
+function jump(k){ if (k < 0 || k >= X.items.length) return; X.cur = k; render(); var f = $("#fibIn"); if (f) f.focus(); }
+function startTimer(){ stopTimer(); tick(); timerId = setInterval(tick, 1000); }
+function stopTimer(){ if (timerId){ clearInterval(timerId); timerId = null; } }
+function tick(){
+  if (!X || X.done) return stopTimer();
+  var left = Math.max(0, X.endAt - Date.now()), s = Math.ceil(left / 1000);
+  var el = $("#timer");
+  if (el){ el.textContent = String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); el.classList.toggle("low", s <= 60); el.classList.toggle("soon", s > 60 && s <= 300); }
+  if (left <= 0){ finishExam(true); }
+}
+function askSubmit(){
+  var un = X.ans.filter(function(a){ return a === null || a === ""; }).length;
+  modal("Finish this test?", un ? "You have <b>" + un + "</b> unanswered question" + (un === 1 ? "" : "s") + ". You cannot change answers after you finish." : "All questions answered. You cannot change answers after you finish.", [
+    un ? { label: "Go to unanswered", fn: firstGap } : { label: "Keep working" }, { label: "Finish and see score", cls: "primary", fn: function(){ finishExam(false); } }
+  ]);
+}
+function firstGap(){ for (var k = 0; k < X.ans.length; k++) if (X.ans[k] === null || X.ans[k] === "") return jump(k); }
+function confirmQuit(){
+  modal("Quit this test?", "Your answers will be thrown away and nothing will be saved.", [
+    { label: "Stay" }, { label: "Quit", cls: "danger", fn: function(){ X = null; go({ name: "home" }); } }
+  ]);
+}
+function finishExam(timeUp){
+  if (!X || X.done) return;
+  X.done = true; stopTimer();
+  var correct = 0, mods = {};
+  X.res = X.items.map(function(it, k){
+    var a = X.ans[k], ok = it.t === "mcq" ? a === it.ans : fibCorrect(a, it.acc);
+    if (ok) correct++;
+    var key = it.code + "|" + it.mod; mods[key] = mods[key] || [0, 0]; mods[key][1]++; if (ok) mods[key][0]++;
+    return ok;
+  });
+  var attempt = { date: Date.now(), codes: X.codes, total: X.items.length, correct: correct, pct: pct(correct, X.items.length), used: Math.round((Math.min(Date.now(), X.endAt) - X.start) / 1000), mods: mods };
+  X.attempt = attempt;
+  S.attempts.push(attempt); if (S.attempts.length > 200) S.attempts = S.attempts.slice(-200);
+  save();
+  X.timeUp = timeUp;
+  go({ name: "result", filter: "all" });
+}
+
+/* ===== RESULT ===== */
+function reviseLink(code, label){
+  if (PACKS[code]) return '<a class="btn primary" href="#/course/' + code + '/notes">' + esc(label) + '</a>';
+  return '<a class="btn primary" href="#/read/' + esc(code) + '">' + esc(label) + '</a>';
+}
+function resultHTML(){
+  var a = X.attempt, g = grade(a.pct), one = X.codes.length === 1 ? X.codes[0] : null;
+  var h = '<a class="btn small back-home" href="#/">← Home</a><div class="page-head"><h1>Your result' + (one ? " · " + esc(one) : "") + '</h1></div>';
+  if (X.timeUp) h += '<div class="notice">Time up. Your test was finished automatically.</div>';
+  h += '<div class="card"><div class="score-ring"><div class="grade ' + (g === "F" ? "f" : "") + '">' + g + '</div><div><div class="big">' + a.pct + '%</div><div class="muted">' + a.correct + ' of ' + a.total + ' correct · ' + Math.floor(a.used / 60) + 'm ' + (a.used % 60) + 's used · ' + (X.instant ? "Study mode" : "Real exam mode") + '</div></div><span class="spacer"></span><div class="row"><button class="btn" id="retry">Retake</button>' + (one ? reviseLink(one, "Revise " + one) : "") + '</div></div></div>';
+  h += '<div class="card share-site"><h2 class="h-sm">Share your score</h2><p class="muted">Help your coursemates practise too.</p>' + waBtn("I scored " + a.pct + "% on " + (one || "a mixed") + " practice test on Study Desk. Practise free here: " + SITE_URL, "Share on WhatsApp") + '</div>';
+  h += '<section><h2>By topic</h2><div class="card scroll-x"><table><thead><tr><th>Topic</th><th>Score</th><th style="width:30%"><span class="sr-only">Bar</span></th></tr></thead><tbody>';
+  Object.keys(a.mods).sort(function(p, q){ return pct(a.mods[p][0], a.mods[p][1]) - pct(a.mods[q][0], a.mods[q][1]); }).forEach(function(k){
+    var v = a.mods[k], p = k.split("|"), c = BY[p[0]], m = c && c.modules ? c.modules[+p[1]] : null, pc = pct(v[0], v[1]);
+    h += '<tr><td><span class="mono">' + esc(p[0]) + '</span> · ' + esc(m ? m[0] : "Topic " + (+p[1] + 1)) + '</td><td class="mono">' + v[0] + '/' + v[1] + '</td><td><div class="bar"><i style="width:' + pc + '%;background:' + (pc < 50 ? "var(--bad)" : "var(--accent)") + '"></i></div></td></tr>';
+  });
+  h += '</tbody></table></div></section>';
+  var f = view.filter || "all";
+  h += '<section><div class="row sec-head"><h2>Review answers</h2><div class="row"><button class="btn small ' + (f === "all" ? "primary" : "") + '" data-filter="all" aria-pressed="' + (f === "all") + '">All</button><button class="btn small ' + (f === "wrong" ? "primary" : "") + '" data-filter="wrong" aria-pressed="' + (f === "wrong") + '">Wrong only (' + (a.total - a.correct) + ')</button></div></div>';
+  X.items.forEach(function(it, k){
+    var ok = X.res[k]; if (f === "wrong" && ok) return;
+    var given = X.ans[k], yours, right;
+    if (it.t === "mcq"){ yours = given === null ? "No answer" : "ABCD"[given] + ". " + it.opts[given]; right = "ABCD"[it.ans] + ". " + it.opts[it.ans]; }
+    else { yours = given ? given : "No answer"; right = it.acc[0]; }
+    h += '<div class="rv ' + (ok ? "" : "wrong") + '"><div class="qnum">Q' + (k + 1) + ' · ' + esc(it.code) + ' · ' + (ok ? "Correct" : "Wrong") + (it.pq ? ' <span class="tag pq">Past question</span>' : "") + '</div><div class="rv-q">' + esc(it.q) + '</div>';
+    if (!ok) h += '<div class="small-t">Your answer: <span class="yours">' + esc(yours) + '</span></div>';
+    h += '<div class="small-t">Answer: <span class="right">' + esc(right) + '</span>' + (it.t === "fib" && it.acc.length > 1 ? ' <span class="muted">(also accepted: ' + esc(it.acc.slice(1).join(", ")) + ')</span>' : "") + '</div>';
+    if (it.exp) h += '<div class="muted small-t">' + esc(it.exp) + '</div>';
+    h += '</div>';
+  });
+  return h + '</section>';
+}
+
+/* ===== ALL COURSES (library) ===== */
+var libShown = 50;
+function libPrefix(code){ var m = /^[A-Z]+/.exec(code); return m ? m[0] : code; }
+function libraryHTML(){
+  var h = '<a class="btn small back-home" href="#/">← Home</a>';
+  h += '<div class="page-head"><h1>All courses</h1><p class="muted">Course material and past question papers for every course code. The PDF files open on <a href="https://puredu.net/noun-e-courseware" target="_blank" rel="noopener noreferrer">puredu.net</a>.</p></div>';
+  h += '<div class="card lib-search"><label class="f lib-q">Search course code or title<input type="search" id="libQ" autocomplete="off" enterkeyhint="search" placeholder="e.g. GST101" value="' + esc(view.q || "") + '"></label>';
+  h += '<label class="f">Prefix<select id="libPre"><option value="">All prefixes</option></select></label>';
+  h += '<label class="f">Show<select id="libHas"><option value="">All courses</option><option value="test">Has practice test</option><option value="cw">With course material</option><option value="pq">With past questions</option></select></label></div>';
+  h += '<p id="libCount" class="muted small-t" aria-live="polite"></p><div id="libOut">' + loadingHTML("Loading course list…") + '</div>';
+  return h;
+}
+function libFill(reset){
+  var out = $("#libOut"); if (!out || !window.LIB || !window.LIB.by) return;
+  if (reset) libShown = 50;
+  var raw = $("#libQ").value, pre = $("#libPre").value, has = $("#libHas").value;
+  view.q = raw.trim();
+  var list = searchCourses(raw, window.LIB.c.filter(function(r){
+    if (pre && libPrefix(r[0]) !== pre) return false;
+    if (has === "test" && !hasTest(r[0])) return false;
+    if (has === "cw" && !materialFor(r[0])) return false;
+    if (has === "pq" && !pqFiles(r[0])) return false;
+    return true;
+  }));
+  var cnt = $("#libCount");
+  if (!list.length){
+    cnt.textContent = "No course found";
+    out.innerHTML = '<div class="card empty"><p>No course matches' + (view.q ? " “" + esc(view.q) + "”" : " these filters") + '.</p><a class="btn" href="#/library" id="libAll">All courses</a></div>';
+    var la = $("#libAll"); if (la) la.onclick = function(e){ e.preventDefault(); e.stopPropagation(); $("#libQ").value = ""; $("#libPre").value = ""; $("#libHas").value = ""; libFill(true); syncHash(false); };
+    return;
+  }
+  cnt.textContent = plural(list.length, "course", "courses") + (list.length > libShown ? ", showing " + libShown : "");
+  var h = '<div class="grid g-lib">' + list.slice(0, libShown).map(function(r){ return courseCard(r[0], r[1], { lib: true, open: list.length === 1 }); }).join("") + '</div>';
+  if (list.length > libShown) h += '<div class="row center"><button class="btn" id="libMore">Show more</button></div>';
+  out.innerHTML = h;
+  var more = $("#libMore"); if (more) more.onclick = function(){ libShown += 100; libFill(); };
+}
+
+/* ===== READER: course material PDF in the page, plus a test on it ===== */
+var touchy = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+function readHTML(){
+  return '<a class="btn small" href="#/library/' + esc(view.code) + '">← All courses</a><div id="readOut">' + loadingHTML("Loading course material…") + '</div>';
+}
+function fillRead(){
+  var v = view;
+  loadAll().then(function(){
+    var out = $("#readOut"); if (!out || view !== v) return;
+    var code = v.code, L = window.LIB, m = materialFor(code), own = libFind(code);
+    var title = own && own[1] || (PACKS[code] && PACKS[code][0]) || "";
+    var tc = hasTest(code) ? code : m && hasTest(m.code) ? m.code : null;
+    var testBar = "";
+    if (tc){
+      var n = testSize(tc);
+      testBar = '<div class="card read-bar"><div><b>Test yourself on this course</b><div class="muted small-t">' + n + ' questions' + (tc !== code ? " for " + esc(tc) : "") + '. You see the right answer to every one.</div></div>';
+      testBar += modeHTML("rdMode") + '<div class="row"><label class="f">Questions<select id="rdCount">' + [10, 20, 40, 60].filter(function(k, j){ return j === 0 || k <= n; }).map(function(k){ return '<option' + (k === 20 ? " selected" : "") + '>' + k + '</option>'; }).join("") + '</select></label><button class="btn primary" id="rdTest" data-code="' + tc + '">Start practice test</button></div></div>';
+    }
+    if (!m){
+      out.innerHTML = '<div class="card nf"><h1>No course material for ' + esc(code) + ' yet</h1><p class="muted">' + (title ? esc(title) + ". " : "") + 'The PDF for this course is not online. Check your student portal.</p><div class="row"><a class="btn primary" href="#/">Go back home</a><a class="btn" href="#/library/' + esc(code) + '">All courses</a></div></div>' + testBar;
+      bindReadTest();
+      return;
+    }
+    var r = libFind(m.code), i = Math.min(v.file || 0, r[2].length - 1), url = L.cw + r[2][i];
+    var gview = "https://docs.google.com/viewer?embedded=true&url=" + encodeURIComponent(url);
+    var h = '<div class="page-head"><h1><span class="mono">' + esc(code) + '</span> · ' + esc(title || m.title || "Course material") + '</h1></div>';
+    if (!m.same) h += '<div class="notice">No ' + esc(code) + ' material is online yet. This is the older course <b>' + esc(m.code) + ' · ' + esc(m.title) + '</b>, which covers the same topics.</div>';
+    h += testBar;
+    h += '<div class="notice rd-tip">Tap <b>Open PDF</b> if the preview doesn\'t load on your phone.</div>';
+    h += '<div class="row rd-tools">';
+    if (r[2].length > 1) r[2].forEach(function(p, j){ h += '<button class="btn small ' + (j === i ? "primary" : "") + '" data-file="' + j + '" aria-pressed="' + (j === i) + '">Part ' + (j + 1) + '</button>'; });
+    h += '<span class="spacer"></span><button class="btn small" id="rdAlt">' + (touchy ? "Use built-in viewer" : "Use Google viewer") + '</button><a class="btn small primary" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">Open PDF</a></div>';
+    h += '<div class="reader"><div class="rd-load" id="rdLoad" role="status"><span class="spin" aria-hidden="true"></span>Loading the PDF… large files can take a minute on slow data.</div><iframe id="rdFrame" title="' + esc(code) + ' course material" src="' + esc(touchy ? gview : url) + '"></iframe></div>';
+    var pq = pqFiles(code);
+    if (pq) h += '<section><h2>Past question papers (' + pq.files.length + ')</h2><div class="card"><ul class="pq-files">' + pqList(pq.files) + '</ul></div></section>';
+    out.innerHTML = h;
+    var google = touchy, fr = $("#rdFrame"), ld = $("#rdLoad");
+    fr.onload = function(){ ld.hidden = true; };
+    $("#rdAlt").onclick = function(){ google = !google; ld.hidden = false; fr.src = google ? gview : url; this.textContent = google ? "Use built-in viewer" : "Use Google viewer"; };
+    $all("[data-file]").forEach(function(b){ b.onclick = function(){ view.file = +b.getAttribute("data-file"); syncHash(false); fillRead(); }; });
+    bindReadTest();
+  }, function(){
+    var out = $("#readOut"); if (!out || view !== v) return;
+    out.innerHTML = '<div class="card nf"><h1>Could not load the course list</h1><p class="muted">Check your connection and try again.</p><div class="row"><button class="btn primary" id="retryRead">Try again</button><a class="btn" href="#/">Go back home</a></div></div>';
+    $("#retryRead").onclick = fillRead;
+  });
+}
+function bindReadTest(){
+  var b = $("#rdTest");
+  if (b) b.onclick = function(){ startTest(b.getAttribute("data-code"), { mode: modeVal("rdMode"), btn: b, count: +$("#rdCount").value }); };
+}
+
+/* ---------- events per view ---------- */
+function bind(){
+  $all("details.faq").forEach(function(d){
+    var s = $("summary", d);
+    d.addEventListener("toggle", function(){ s.setAttribute("aria-expanded", String(d.open)); });
+  });
+
+  if (view.name === "home"){
+    var gq = $("#gQ"), gt = null;
+    $all("[data-pick]").forEach(function(b){ b.onclick = function(){ gq.value = b.getAttribute("data-pick"); guestFill(); var o = $("#gOut"); if (o) o.scrollIntoView({ block: "nearest", behavior: "smooth" }); }; });
+    gq.oninput = function(){ clearTimeout(gt); gt = setTimeout(guestFill, 120); };
+    loadAll().then(function(){ if (view.name !== "home") return; refreshMine(); guestFill(); }, function(){
+      var o = $("#gOut"); if (o && gq.value) o.innerHTML = '<p class="muted">Could not load the course list. Check your connection and reload.</p>';
+    });
+  }
+
+  if (view.name === "library"){
+    var lt = null;
+    $("#libQ").oninput = function(){ clearTimeout(lt); lt = setTimeout(function(){ libFill(true); syncHash(false); }, 150); };
+    $("#libPre").onchange = $("#libHas").onchange = function(){ libFill(true); };
+    loadAll().then(function(){
+      if (view.name !== "library") return;
+      var counts = {};
+      window.LIB.c.forEach(function(r){ var p = libPrefix(r[0]); counts[p] = (counts[p] || 0) + 1; });
+      $("#libPre").innerHTML = '<option value="">All prefixes</option>' + Object.keys(counts).sort().map(function(p){ return '<option value="' + p + '">' + p + ' (' + counts[p] + ')</option>'; }).join("");
+      libFill(true);
+    }, function(){ var o = $("#libOut"); if (o) o.innerHTML = '<div class="card empty">Could not load the course list. Check your connection and reload.</div>'; });
+  }
+
+  if (view.name === "read") fillRead();
+
+  if (view.name === "course"){
+    var c = BY[view.code];
+    loadLib().then(fillMat, function(){});
+    $all("[data-ctab]").forEach(function(b){ b.onclick = function(){ view.tab = b.getAttribute("data-ctab"); render(); window.scrollTo(0, 0); var t = $("#tab-" + view.tab); if (t) t.focus(); }; });
+    // Arrow keys move between tabs.
+    $all('[role="tab"]').forEach(function(b, k, all){ b.onkeydown = function(e){
+      var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!d) return;
+      e.preventDefault(); all[(k + d + all.length) % all.length].click();
+    }; });
+    $all("[data-goto]").forEach(function(a){ a.onclick = function(e){ e.preventDefault(); var el = document.getElementById(a.getAttribute("data-goto")); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }; });
+    if ($("#offAll")) $("#offAll").onclick = function(){
+      var d = $all(".off-unit"), open = d.some(function(x){ return !x.open; });
+      d.forEach(function(x){ x.open = open; }); this.textContent = open ? "Close all units" : "Open all units";
+    };
+    if (view.tab === "cards"){
+      var card = $("#fcCard");
+      var flip = function(){ fc.flip = !fc.flip; card.classList.toggle("flip", fc.flip); };
+      if (card){ card.onclick = flip; card.onkeydown = function(e){ if (e.key === "Enter"){ e.preventDefault(); flip(); } }; }
+      var mark = function(know){
+        var i = fc.order[fc.pos], list = knownList(c.code).slice(), at = list.indexOf(i);
+        if (know && at < 0) list.push(i); if (!know && at >= 0) list.splice(at, 1);
+        S.known[c.code] = list; save(); fc.pos++; fc.flip = false; render();
+      };
+      if ($("#fcYes")) $("#fcYes").onclick = function(){ mark(true); };
+      if ($("#fcNo")) $("#fcNo").onclick = function(){ mark(false); };
+      if ($("#fcPrev")) $("#fcPrev").onclick = function(){ fc.pos = Math.max(0, fc.pos - 1); fc.flip = false; render(); };
+      $("#fcShuffle").onclick = function(){ fc.order = shuffle(fc.order); fc.pos = 0; fc.flip = false; render(); toast("Deck shuffled"); };
+      $("#fcMode").onclick = function(){ initFc(c, !fc.onlyUnknown); render(); };
+      $("#fcReset").onclick = function(){ modal("Reset known cards?", "All " + c.code + " cards will be marked as not known.", [{ label: "Cancel" }, { label: "Reset", cls: "danger", fn: function(){ S.known[c.code] = []; save(); initFc(c, fc.onlyUnknown); render(); } }]); };
+      if ($("#fcAgain")) $("#fcAgain").onclick = function(){ initFc(c, fc.onlyUnknown); render(); };
+    }
+    if (view.tab === "practice"){
+      $("#pCount").onchange = $("#pKind").onchange = function(){ var k = $("#pKind").value, n = +$("#pCount").value || (k === "pq" ? pqCount(c) : k === "orig" ? c.mcq.length + c.fib.length - pqCount(c) : c.mcq.length + c.fib.length); $("#pMin").value = Math.max(5, Math.round(n * 0.75)); };
+      $("#pStart").onclick = function(){ startTest(c.code, { mode: modeVal("pMode"), btn: this, count: +$("#pCount").value, minutes: +$("#pMin").value, kind: $("#pKind").value }); };
+    }
+  }
+
+  if (view.name === "exam"){
+    $all("[data-opt]").forEach(function(b){ b.onclick = function(){
+      if (X.instant && X.locked[X.cur]) return;
+      X.ans[X.cur] = +b.getAttribute("data-opt");
+      if (X.instant){ X.locked[X.cur] = true; render(); return; }
+      $all("[data-opt]").forEach(function(o){ o.classList.toggle("sel", o === b); o.setAttribute("aria-pressed", String(o === b)); }); refreshNav();
+    }; });
+    var fi = $("#fibIn");
+    var checkFib = function(){
+      if (!X.instant || X.locked[X.cur] || !String(X.ans[X.cur] || "").trim()) return false;
+      X.locked[X.cur] = true; render(); return true;
+    };
+    if (fi){
+      fi.oninput = function(){ X.ans[X.cur] = fi.value; refreshNav(); };
+      fi.onkeydown = function(e){ if (e.key === "Enter"){ e.preventDefault(); if (!checkFib()) next(); } };
+    }
+    if ($("#fibCheck")) $("#fibCheck").onclick = function(){ if (!checkFib()) fi.focus(); };
+    $("#prevQ").onclick = function(){ jump(X.cur - 1); };
+    $("#nextQ").onclick = next;
+    $("#flagBtn").onclick = function(){ X.flag[X.cur] = !X.flag[X.cur]; this.textContent = X.flag[X.cur] ? "Unflag" : "Flag for review"; this.setAttribute("aria-pressed", String(X.flag[X.cur])); refreshNav(); };
+    $("#submitBtn").onclick = askSubmit;
+    $("#quitBtn").onclick = confirmQuit;
+    refreshNav(); tick();
+  }
+
+  if (view.name === "result"){
+    $all("[data-filter]").forEach(function(b){ b.onclick = function(){ view.filter = b.getAttribute("data-filter"); render(); }; });
+    $("#retry").onclick = function(){ startExam(X.codes, X.items.length, X.minutes, X.kind || "mix", X.instant ? "study" : "exam"); };
+  }
+}
+function next(){ if (X.cur === X.items.length - 1) askSubmit(); else jump(X.cur + 1); }
+
+document.addEventListener("keydown", function(e){
+  if ($("#modalRoot").firstChild || e.ctrlKey || e.metaKey || e.altKey) return;
+  var tag = e.target && e.target.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  var k = e.key.toLowerCase();
+  if (view.name === "course" && view.tab === "cards"){
+    var hit = k === " " && tag !== "BUTTON" ? "#fcCard" : k === "1" ? "#fcNo" : k === "2" ? "#fcYes" : k === "arrowleft" ? "#fcPrev" : null;
+    var el = hit && $(hit);
+    if (el && !el.disabled){ e.preventDefault(); el.click(); }
+    return;
+  }
+  if (view.name !== "exam" || !X || X.done) return;
+  if (e.target && e.target.getAttribute && e.target.getAttribute("role") === "tab") return;
+  var it = X.items[X.cur];
+  if (it.t === "mcq" && k.length === 1 && "abcd".indexOf(k) >= 0){
+    var idx = "abcd".indexOf(k); if (idx < it.opts.length){ var b = document.querySelector('[data-opt="' + idx + '"]'); if (b) b.click(); }
+  } else if (k === "n" || k === "arrowright"){ next(); }
+  else if (k === "p" || k === "arrowleft"){ jump(X.cur - 1); }
+  else if (k === "f"){ $("#flagBtn").click(); }
+});
+
+/* ---------- install: real prompt where the browser offers one, steps on iPhone, nothing elsewhere ---------- */
+var installEvt = null, ib = $("#installBtn");
+var ua = navigator.userAgent || "";
+var isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+var standalone = navigator.standalone === true || !!(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+if (ib){
+  if (isIOS && !standalone) ib.hidden = false;
+  window.addEventListener("beforeinstallprompt", function(e){ e.preventDefault(); installEvt = e; ib.hidden = false; });
+  window.addEventListener("appinstalled", function(){ installEvt = null; ib.hidden = true; });
+  ib.onclick = function(){
+    if (installEvt){
+      var ev = installEvt; installEvt = null;
+      ev.prompt();
+      (ev.userChoice || Promise.resolve()).then(function(){ ib.hidden = true; }, function(){ ib.hidden = true; });
+      return;
+    }
+    if (isIOS){
+      modal("Save to your phone screen", '<ol class="steps"><li>Tap the <b>Share</b> button (the square with an arrow) at the bottom of Safari.</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol><p class="muted small-t">Study Desk then opens like an app, and works offline for pages you have opened.</p>', [{ label: "Got it", cls: "primary" }]);
+      return;
+    }
+    ib.hidden = true;
+  };
+}
+if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)){
+  window.addEventListener("load", function(){ navigator.serviceWorker.register("sw.js").catch(function(){}); });
+}
+
+view = viewFromHash();
+render();
+})();
