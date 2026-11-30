@@ -30,8 +30,9 @@ var S = { attempts: [], known: {}, theme: null, mine: [], mode: "exam", bank: {}
 (function(){
   var old = null;
   try { old = JSON.parse(localStorage.getItem(KEY) || localStorage.getItem("noun-study-desk-v1") || "null"); } catch(e){}
-  if (old) ["attempts", "known", "theme", "mine", "mode", "bank", "fc", "myCards"].forEach(function(k){ if (old[k] != null) S[k] = old[k]; });
+  if (old) ["attempts", "known", "theme", "mine", "mode", "bank", "fc", "myCards", "fcMode"].forEach(function(k){ if (old[k] != null) S[k] = old[k]; });
   if (!Array.isArray(S.mine)) S.mine = [];
+  if (!/^(flip|rev|type|pick)$/.test(S.fcMode)) delete S.fcMode;
   if (!Array.isArray(S.attempts)) S.attempts = [];
   ["bank", "fc", "myCards", "known"].forEach(function(k){ if (!S[k] || typeof S[k] !== "object" || Array.isArray(S[k])) S[k] = {}; });
 })();
@@ -124,6 +125,76 @@ function saveMyCard(it){
   S.myCards[it.code] = list; S.fc[cardKey(it.code, it.q)] = { s: 0, due: Date.now() }; save();
   if (fc && fc.code === it.code) fc = null; // deck changed: rebuild the round next time the cards tab opens
   return true;
+}
+/* ---------- study modes: flip, reverse, type the answer, pick 1 of 4 ---------- */
+var FC_MODES = [["flip", "Flip"], ["rev", "Reverse"], ["type", "Type it"], ["pick", "Pick 1 of 4"]], FC_SWIPE = 70, MIXC = null;
+// Cards in the mixed deck carry their course code (cd[2]) and a "your card" flag (cd[3]).
+function fcKey(c, cd){ return cardKey(cd[2] || c.code, cd[0]); }
+function fcMine(c, i, cd){ return c.mix ? !!cd[3] : i >= (c.cards || []).length; }
+// Short course terms are asked from their definition. Past questions and your own cards are asked as written.
+function fcQA(c, d, i){
+  var cd = d[i], t = String(cd[0]), pq = /\(past question\)/i.test(cd[1]), termQ = !fcMine(c, i, cd) && !pq && t.length <= 40 && !/[?:]\s*$/.test(t);
+  return termQ ? { p: String(cd[1]), a: t, termQ: true } : { p: t, a: String(cd[1]).split(" \u2014 ")[0].replace(/\s*\(past question\)\s*$/i, "").trim(), termQ: false };
+}
+function fcNorm(s){
+  return String(s || "").toLowerCase().replace(/\(past question\)/g, " ").replace(/[^a-z0-9]+/g, " ").replace(/\b(the|a|an|and)\b/g, " ").replace(/\s+/g, " ").trim();
+}
+function lev(a, b){
+  var p = [], i, j;
+  for (j = 0; j <= b.length; j++) p[j] = j;
+  for (i = 1; i <= a.length; i++){
+    var prev = p[0]; p[0] = i;
+    for (j = 1; j <= b.length; j++){
+      var t = p[j];
+      p[j] = Math.min(p[j] + 1, p[j - 1] + 1, prev + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1));
+      prev = t;
+    }
+  }
+  return p[b.length];
+}
+// Small spelling slips pass: 1 letter in short words, 2 in medium ones, about 15% in long answers. Numbers must be exact.
+// "Process control block (PCB)" also accepts "PCB" on its own.
+function fcMatch(given, ans){
+  var g = fcNorm(given); if (!g) return false;
+  var raw = String(ans), base = raw.replace(/\([^)]*\)/g, " "), alts = [raw, base];
+  var par = raw.match(/\(([A-Za-z0-9]{2,8})\)/), ini = base.split(/[^A-Za-z0-9]+/).filter(Boolean).map(function(w){ return w.charAt(0); }).join("");
+  if (par && (par[1].toLowerCase() === ini.toLowerCase() || /^[A-Z0-9]+$/.test(par[1]) && /[A-Z]/.test(par[1]))) alts.push(par[1]);
+  return alts.some(function(a){
+    a = fcNorm(a); if (!a) return false;
+    if (a === g) return true;
+    if (/\d/.test(a)) return false;
+    var n = a.length, tol = n <= 4 ? 0 : n <= 6 ? 1 : n <= 12 ? 2 : Math.ceil(n * 0.15);
+    return Math.abs(n - g.length) <= tol && lev(a, g) <= tol;
+  });
+}
+// Three wrong answers of the same kind from the same course, plus the right one, shuffled. null if the course has too few.
+function fcOpts(c, d, i){
+  var me = fcQA(c, d, i), rc = c.mix ? (BY[d[i][2]] || { code: d[i][2], cards: [] }) : c, rd = c.mix ? deckOf(rc) : d;
+  var seen = {}, pool = [];
+  seen[fcNorm(me.a)] = 1;
+  rd.forEach(function(x, j){
+    var o = fcQA(rc, rd, j), n = fcNorm(o.a);
+    if (o.termQ !== me.termQ || !n || seen[n] || o.a.length > 160) return;
+    seen[n] = 1; pool.push(o.a);
+  });
+  if (pool.length < 3) return null;
+  return shuffle(shuffle(pool).slice(0, 3).concat([me.a]));
+}
+// Every card due today, from every course, in one shuffled deck.
+function buildMix(){
+  var due = {}, codes = {};
+  fcDue().forEach(function(k){ due[k] = 1; codes[k.split("|")[0]] = 1; });
+  return Promise.all(Object.keys(codes).sort().map(function(code){
+    var none = function(){ return { code: code, cards: [] }; };
+    return PACKS[code] ? ensureCourse(code).then(null, none) : Promise.resolve(BY[code] && !BY[code].gen ? BY[code] : none());
+  })).then(function(cs){
+    var cards = [];
+    cs.forEach(function(c){
+      var n = (c.cards || []).length;
+      deckOf(c).forEach(function(cd, i){ if (due[cardKey(c.code, cd[0])]) cards.push([cd[0], cd[1], c.code, i >= n ? 1 : 0]); });
+    });
+    return { code: "MIX", title: "All due cards", cards: cards, modules: [], mix: true, miss: Math.max(0, Object.keys(due).length - cards.length) };
+  });
 }
 function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} }
 
@@ -243,6 +314,7 @@ function settle(mod){
 function hashFor(v){
   if (v.name === "course") return "#/course/" + v.code + "/" + (v.tab || defaultTab(v.code));
   if (v.name === "exam" || v.name === "result") return "#/" + v.name;
+  if (v.name === "mix") return "#/cards";
   if (v.name === "library") return "#/library" + (v.q ? "/" + encodeURIComponent(v.q) : "");
   if (v.name === "read") return "#/read/" + v.code + (v.file ? "/" + v.file : "");
   if (v.name === "notfound") return v.h || "#/";
@@ -257,6 +329,7 @@ function viewFromHash(h){
     return { name: "course", code: code, tab: tab };
   }
   if (p[0] === "library") return { name: "library", q: p[1] ? decode(p[1]) : "" };
+  if (p[0] === "cards") return { name: "mix" };
   if (p[0] === "read" && /^[A-Z]{2,4}\d{3}[A-Z]?$/.test(code)) return { name: "read", code: code, file: +p[2] || 0 };
   // Pages that only make sense mid-test, or no longer exist, reset the address to home.
   if (p[0] === "exam") return X && !X.done ? { name: "exam" } : { name: "notfound", why: "exam", h: "#/" };
@@ -341,7 +414,7 @@ function modal(title, body, buttons){
 }
 
 /* ---------- render ---------- */
-var TITLES = { home: "Home", exam: "Practice test", result: "Your result", library: "All courses", notfound: "Page not found" };
+var TITLES = { mix: "Due flashcards", home: "Home", exam: "Practice test", result: "Your result", library: "All courses", notfound: "Page not found" };
 function render(push){
   syncHash(push);
   var t = view.name === "course" ? view.code + " · " + PACKS[view.code][0] : view.name === "read" ? view.code + " · Course material" : TITLES[view.name];
@@ -361,7 +434,16 @@ function render(push){
     });
     return;
   }
+  if (view.name === "mix" && (!fc || fc.code !== "MIX")){
+    var mv = view;
+    app.innerHTML = loadingHTML("Gathering your due cards…");
+    buildMix().then(function(c){ if (view !== mv) return; MIXC = c; initFc(c, "due", "all"); render(); }, function(){
+      if (view === mv) app.innerHTML = '<div class="card nf"><h1>Could not load your cards</h1><p class="muted">Check your connection and try again.</p><a class="btn" href="#/">Go back home</a></div>';
+    });
+    return;
+  }
   if (view.name === "home") app.innerHTML = homeHTML();
+  else if (view.name === "mix") app.innerHTML = mixHTML();
   else if (view.name === "course") app.innerHTML = courseHTML();
   else if (view.name === "exam") app.innerHTML = examHTML();
   else if (view.name === "result") app.innerHTML = resultHTML();
@@ -407,6 +489,11 @@ function courseCard(code, title, o){
   var h = '<div class="card course"><div class="row cc-top"><span class="code">' + esc(code) + '</span>' + saveBtn(code, title) + '</div>';
   if (title) h += '<h3 class="title">' + esc(title) + '</h3>';
   if (o.mine && t){ var b = bestScore(code); h += '<div class="muted small-t">Best score: ' + (b === null ? "no test yet" : b + "%") + '</div><div class="bar"><i style="width:' + (b || 0) + '%"></i></div>'; }
+  var tot = o.mine && PACKS[code] ? (PACKS[code][5] || 0) + (S.myCards[code] || []).length : 0;
+  if (tot){
+    var ks = fcKeys(code), end = dayEnd(), kn = Math.min(tot, ks.filter(function(k){ return S.fc[k].s >= 1; }).length), du = ks.filter(function(k){ return S.fc[k].due <= end; }).length;
+    h += '<div class="cc-fc"><div class="muted small-t">Flashcards: <b>' + kn + '</b> of ' + tot + ' known' + (du ? ' · <a href="#/course/' + esc(code) + '/cards"><b>' + du + '</b> due today</a>' : "") + '</div><div class="bar fc-bar"><i style="width:' + pct(kn, tot) + '%"></i></div></div>';
+  }
   h += '<div class="foot">';
   h += t ? '<button class="btn primary" data-test="' + esc(code) + '">Start practice test</button>' : '<span class="tag soon">Practice test coming soon</span>';
   var sec = '';
@@ -515,7 +602,7 @@ function bankHTML(){
 function fcDueHTML(){
   var due = fcDue(); if (!due.length) return "";
   var by = {}; due.forEach(function(k){ var c = k.split("|")[0]; by[c] = (by[c] || 0) + 1; });
-  return '<div class="card bank-card fc-due"><h2 class="h-sm">Flashcards</h2><p class="bank-n"><b>' + due.length + '</b> ' + (due.length === 1 ? "flashcard" : "flashcards") + ' due today</p><p class="muted small-t">Cards come back just before you would forget them. Pick a course:</p><div class="row">' + Object.keys(by).sort().map(function(c){ return '<a class="btn" data-fcgo="' + esc(c) + '" href="#/course/' + esc(c) + '/cards">' + esc(c) + ' · ' + by[c] + '</a>'; }).join("") + '</div></div>';
+  return '<div class="card bank-card fc-due"><h2 class="h-sm">Flashcards</h2><p class="bank-n"><b>' + due.length + '</b> ' + (due.length === 1 ? "flashcard" : "flashcards") + ' due today</p><p class="muted small-t">Cards come back just before you would forget them. Study them all mixed together, or one course at a time:</p><div class="row"><a class="btn primary" id="fcMix" href="#/cards">Study all ' + due.length + ' now</a>' + Object.keys(by).sort().map(function(c){ return '<a class="btn" data-fcgo="' + esc(c) + '" href="#/course/' + esc(c) + '/cards">' + esc(c) + ' · ' + by[c] + '</a>'; }).join("") + '</div></div>';
 }
 function refreshBank(){
   var el = $("#bankSec"); if (!el) return;
@@ -690,57 +777,92 @@ function notesHTML(c){
   return h;
 }
 function initFc(c, deck, topic, only){
-  fcMigrate(c);
+  if (!c.mix) fcMigrate(c);
   var d = deckOf(c), cm = cardMods(c), end = dayEnd(), due = [], fresh = [], all = [];
   d.forEach(function(cd, i){
     if (only ? only.indexOf(i) < 0 : topic !== "all" && String(cm[i]) !== String(topic)) return;
-    var e = S.fc[cardKey(c.code, cd[0])];
+    var e = S.fc[fcKey(c, cd)];
     all.push(i);
     if (!e) fresh.push(i); else if (e.due <= end) due.push(i);
   });
   var q;
-  if (only || deck === "all") q = shuffle(all);
+  if (only || deck === "all" || c.mix) q = shuffle(c.mix && !only ? due.concat(fresh) : all);
   else {
-    due.sort(function(a, b){ return S.fc[cardKey(c.code, d[a][0])].due - S.fc[cardKey(c.code, d[b][0])].due; });
+    due.sort(function(a, b){ return S.fc[fcKey(c, d[a])].due - S.fc[fcKey(c, d[b])].due; });
     q = due.concat(fresh.slice(0, FC_NEW));
   }
-  fc = { code: c.code, deck: only ? "all" : deck, topic: only ? "all" : topic, q: q, flip: false, again: {}, hard: {}, got: {}, hist: [], pool: all.length };
+  fc = { code: c.code, deck: only ? "all" : deck, topic: only ? "all" : topic, q: q, flip: false, again: {}, hard: {}, got: {}, hist: [], pool: all.length, ans: null, opts: null };
 }
 function cardsHTML(c){
   if (!fc || fc.code !== c.code) initFc(c, "due", "all");
   var d = deckOf(c), cm = cardMods(c), mods = c.modules || [], end = dayEnd();
+  if (!d.length && c.mix) return '<div class="card empty fc-empty"><h3>All caught up</h3><p>No cards are due right now. Open a course to study more.</p><a class="btn primary" href="#/">Back home</a></div>';
   if (!d.length) return '<div class="card empty fc-empty"><h3>No flashcards yet</h3><p>This course has no flashcards. Wrong answers from your practice tests can be saved as cards from the result page.</p></div>';
-  var keys = d.map(function(cd){ return cardKey(c.code, cd[0]); });
+  var keys = d.map(function(cd){ return fcKey(c, cd); });
   var known = keys.filter(function(k){ return S.fc[k] && S.fc[k].s >= 1; }).length;
   var dueN = keys.filter(function(k){ return S.fc[k] && S.fc[k].due <= end; }).length;
   var h = '<h2 class="sr-only">Flashcards</h2><div class="fc-head"><p class="fc-stats">Known <b>' + known + '</b> of ' + d.length + ' · <b>' + dueN + '</b> due today</p><div class="row fc-ctl">';
-  h += '<label class="f fc-sel">Topic<select id="fcTopic"><option value="all">All topics</option>' + mods.map(function(m, i){
+  h += '<label class="f fc-sel">Mode<select id="fcMode">' + FC_MODES.map(function(m){ return '<option value="' + m[0] + '"' + ((S.fcMode || "flip") === m[0] ? " selected" : "") + '>' + m[1] + '</option>'; }).join("") + '</select></label>';
+  if (!c.mix) h += '<label class="f fc-sel">Topic<select id="fcTopic"><option value="all">All topics</option>' + mods.map(function(m, i){
     var n = cm.filter(function(x){ return x === i; }).length;
     return n ? '<option value="' + i + '"' + (String(fc.topic) === String(i) ? " selected" : "") + '>' + esc(m[0]) + ' (' + n + ')</option>' : "";
   }).join("") + '</select></label>';
-  h += '<label class="f fc-sel">Cards<select id="fcDeck"><option value="due">Due and new</option><option value="all"' + (fc.deck === "all" ? " selected" : "") + '>All cards</option></select></label>';
-  h += '<div class="row fc-tools"><button class="btn small" id="fcShuffle">Shuffle</button><button class="btn small" id="fcReset">Reset progress</button></div></div></div>';
+  if (!c.mix) h += '<label class="f fc-sel">Cards<select id="fcDeck"><option value="due">Due and new</option><option value="all"' + (fc.deck === "all" ? " selected" : "") + '>All cards</option></select></label>';
+  h += '<div class="row fc-tools"><button class="btn small" id="fcShuffle">Shuffle</button>' + (c.mix ? "" : '<button class="btn small" id="fcReset">Reset progress</button>') + '</div></div></div>';
   var undo = '<button class="btn" id="fcUndo" aria-label="Undo last card"' + (fc.hist.length ? "" : " disabled") + '>Undo</button>';
   if (!fc.q.length){
     var nGot = Object.keys(fc.got).length, nHard = Object.keys(fc.hard).length, nAgain = Object.keys(fc.again).length;
     if (!nGot && !nHard && !nAgain){
       var nx = keys.filter(function(k){ return S.fc[k] && S.fc[k].due > end; }).map(function(k){ return S.fc[k].due; });
+      if (c.mix) return h + '<div class="card empty fc-empty"><h3>All caught up</h3><p>No cards are due right now. Open a course to study more.</p><a class="btn primary" href="#/">Back home</a></div>';
       return h + '<div class="card empty fc-empty"><h3>' + (fc.pool ? "All caught up" : "No cards here") + '</h3><p>' + (fc.pool ? "No cards are due right now." + (nx.length ? " Next review: <b>" + fmtDate(Math.min.apply(null, nx)) + "</b>." : "") : "No flashcards match this topic.") + '</p><button class="btn primary" id="fcMore">Study all cards</button></div>';
     }
     var redo = nHard + nAgain;
     h += '<div class="card empty fc-sum"><h3>Round done</h3><p><b>' + nGot + '</b> got it first time · <b>' + nHard + '</b> hard · <b>' + nAgain + '</b> needed again</p>';
     h += '<p class="muted small-t">Hard cards come back tomorrow. Cards you got right come back in a few days.</p><div class="row fc-sum-acts">' + undo;
     if (redo) h += '<button class="btn primary" id="fcRedo">Go over the ' + redo + ' again</button>';
-    return h + '<button class="btn' + (redo ? "" : " primary") + '" id="fcMore">Study all cards</button></div></div>';
+    return h + (c.mix ? '<a class="btn' + (redo ? "" : " primary") + '" href="#/">Back home</a>' : '<button class="btn' + (redo ? "" : " primary") + '" id="fcMore">Study all cards</button>') + '</div></div>';
   }
-  var i = fc.q[0], cd = d[i], mi = cm[i], mine = i >= (c.cards || []).length, long = String(cd[0]).length > 70;
-  h += '<div class="fc-stage"><div class="row fc-meta"><span class="fc-left">' + fc.q.length + ' left</span>' + (mi >= 0 && mods[mi] ? '<span class="tag">' + esc(mods[mi][0]) + '</span>' : "") + (mine ? '<span class="tag uns">Your card</span>' : "") + '</div>';
-  h += '<div class="fc ' + (fc.flip ? "flip" : "") + '" id="fcCard" tabindex="0" role="button" aria-label="Flip card"><div class="face"><div class="term' + (long ? " long" : "") + '">' + esc(cd[0]) + '</div><div class="hint">Tap to see the answer</div></div><div class="face back"><div class="def">' + esc(cd[1]) + '</div>' + (long ? "" : '<div class="hint">' + esc(cd[0]) + '</div>') + '</div></div>';
-  h += '<div class="row fc-actions">' + undo + '<button class="btn danger" id="fcR1">Again</button><button class="btn" id="fcR2">Hard</button><button class="btn primary" id="fcR3">Got it</button></div>';
-  h += '<p class="muted small-t fc-explain"><b>Again</b>: see it again in this round · <b>Hard</b>: tomorrow · <b>Got it</b>: in a few days</p>';
-  h += '<p class="keys-hint"><span class="kbd">Space</span> flip · <span class="kbd">1</span> again · <span class="kbd">2</span> hard · <span class="kbd">3</span> got it · <span class="kbd">U</span> undo</p>';
-  if (mine) h += '<p class="fc-del"><button class="btn small" id="fcDel">Delete this card</button></p>';
+  var i = fc.q[0], cd = d[i], mi = cm[i], mine = fcMine(c, i, cd), qa = fcQA(c, d, i), want = S.fcMode || "flip", mode = want, why = "";
+  if (mode === "type" && qa.a.length > 40){ mode = "rev"; why = "This answer is too long to type, so flip this one."; }
+  if (mode === "pick"){ if (!fc.opts) fc.opts = fcOpts(c, d, i) || []; if (fc.opts.length < 4){ mode = "rev"; why = "Not enough similar cards to choose from, so flip this one."; } }
+  var tag = c.mix ? '<span class="tag">' + esc(cd[2]) + '</span>' : mi >= 0 && mods[mi] ? '<span class="tag">' + esc(mods[mi][0]) + '</span>' : "";
+  h += '<div class="fc-stage"><div class="row fc-meta"><span class="fc-left">' + fc.q.length + ' left</span>' + tag + (mine ? '<span class="tag uns">Your card</span>' : "") + '</div>';
+  var R = function(r, cls, label, rec){ return '<button class="btn' + cls + '" id="fcR' + r + '"' + (rec ? " data-rec" : "") + '>' + label + '</button>'; };
+  if (mode === "flip" || mode === "rev"){
+    var rev = mode === "rev" && qa.termQ, front = rev ? qa.p : cd[0], back = rev ? qa.a : cd[1], long = String(front).length > 70;
+    h += '<div class="fc-swipe" id="fcSwipe"><div class="fc ' + (fc.flip ? "flip" : "") + '" id="fcCard" tabindex="0" role="button" aria-label="Flip card"><div class="face"><div class="term' + (rev ? " dq" : long ? " long" : "") + '">' + esc(front) + '</div><div class="hint">Tap to see the answer</div></div><div class="face back"><div class="' + (rev ? "term" : "def") + '">' + esc(back) + '</div>' + (long || rev ? "" : '<div class="hint">' + esc(cd[0]) + '</div>') + '</div></div></div>';
+    if (why) h += '<p class="muted small-t fc-why">' + why + '</p>';
+    h += '<div class="row fc-actions">' + undo + R(1, " danger", "Again") + R(2, "", "Hard") + R(3, " primary", "Got it") + '</div>';
+    h += '<p class="muted small-t fc-explain"><b>Again</b>: see it again in this round · <b>Hard</b>: tomorrow · <b>Got it</b>: in a few days<span class="sw-hint"><br>Swipe to see the answer, then right if you knew it, left to see it again</span></p>';
+    h += '<p class="keys-hint"><span class="kbd">Space</span> flip · <span class="kbd">1</span> again · <span class="kbd">2</span> hard · <span class="kbd">3</span> got it · <span class="kbd">U</span> undo</p>';
+  } else {
+    var A = fc.ans, right = qa.termQ ? qa.a : cd[1];
+    h += '<div class="card fc-q"><div class="fc-prompt' + (qa.p.length > 140 ? " long" : "") + '">' + esc(qa.p) + '</div>';
+    if (mode === "type"){
+      h += '<form class="row fc-type" id="fcForm" autocomplete="off"><input id="fcIn" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="Your answer" placeholder="Type the answer"' + (A ? ' disabled value="' + esc(A.v) + '"' : "") + '><button class="btn primary" id="fcCheck"' + (A ? " disabled" : "") + '>Check</button></form>';
+    } else {
+      h += '<div class="fc-opts">' + fc.opts.map(function(o, k){
+        var cls = A ? (fcNorm(o) === fcNorm(qa.a) ? " right" : k === A.v ? " wrong" : " dim") : "";
+        return '<button class="opt' + cls + '" data-fco="' + k + '"' + (A ? ' aria-disabled="true" disabled' : "") + '><span class="k">' + "ABCD".charAt(k) + '</span><span class="o-t">' + esc(o) + '</span></button>';
+      }).join("") + '</div>';
+    }
+    if (A) h += '<div class="fc-res ' + (A.ok ? "ok" : "bad") + '" role="status"><b>' + (A.ok ? "Correct" : A.v === "" || A.v === -1 ? "Answer" : "Not quite") + '</b>' + (A.ok && mode === "pick" ? "" : '<div class="fc-ans">' + esc(right) + '</div>') + '</div>';
+    h += '</div>';
+    if (A){
+      h += '<div class="row fc-actions">' + undo + R(1, " danger", "Again", !A.ok) + R(2, "", "Hard") + R(3, A.ok ? " primary" : "", "Got it", A.ok) + '</div>';
+      h += '<p class="muted small-t fc-explain">' + (A.ok ? "Right. Tap <b>Got it</b>, or <b>Hard</b> if you had to think a lot." : "Tap <b>Again</b> to see it later in this round.") + '</p>';
+      h += '<p class="keys-hint"><span class="kbd">Enter</span> ' + (A.ok ? "got it" : "again") + ' · <span class="kbd">1</span> again · <span class="kbd">2</span> hard · <span class="kbd">3</span> got it · <span class="kbd">U</span> undo</p>';
+    } else {
+      h += '<div class="row fc-actions">' + undo + '<button class="btn" id="fcShow">Show answer</button></div>';
+      h += '<p class="keys-hint">' + (mode === "type" ? '<span class="kbd">Enter</span> check' : '<span class="kbd">1</span>–<span class="kbd">4</span> or <span class="kbd">A</span>–<span class="kbd">D</span> pick') + ' · <span class="kbd">U</span> undo</p>';
+    }
+  }
+  if (mine && !c.mix) h += '<p class="fc-del"><button class="btn small" id="fcDel">Delete this card</button></p>';
   return h + '</div>';
+}
+function mixHTML(){
+  return '<a class="btn small back-home" href="#/">← Home</a><div class="page-head"><h1>Due flashcards</h1><p class="muted">Cards due today from all your courses, mixed together.</p>' + (MIXC.miss ? '<p class="muted small-t">' + MIXC.miss + ' due card' + (MIXC.miss > 1 ? "s" : "") + ' could not be loaded. Check your connection, or open that course to study them.</p>' : "") + '</div>' + cardsHTML(MIXC);
 }
 function weakCount(c, mods){
   var w = {}; mods.forEach(function(m){ w[m] = 1; });
@@ -1135,6 +1257,7 @@ function bind(){
   }
 
   if (view.name === "read") fillRead();
+  if (view.name === "mix" && MIXC) bindCards(MIXC);
 
   if (view.name === "course"){
     var c = BY[view.code];
@@ -1150,43 +1273,7 @@ function bind(){
       var d = $all(".off-unit"), open = d.some(function(x){ return !x.open; });
       d.forEach(function(x){ x.open = open; }); this.textContent = open ? "Close all units" : "Open all units";
     };
-    if (view.tab === "cards"){
-      var card = $("#fcCard");
-      var flip = function(){ fc.flip = !fc.flip; card.classList.toggle("flip", fc.flip); };
-      if (card){ card.onclick = flip; card.onkeydown = function(e){ if (e.key === "Enter"){ e.preventDefault(); flip(); } }; }
-      var rate = function(r){
-        var d = deckOf(c), i = fc.q[0]; if (i === undefined) return;
-        var k = cardKey(c.code, d[i][0]), e = S.fc[k];
-        fc.hist.push({ q: fc.q.slice(), k: k, e: e ? { s: e.s, due: e.due } : null, i: i, a: fc.again[i], h: fc.hard[i], g: fc.got[i] });
-        if (fc.hist.length > 50) fc.hist.shift();
-        fcRate(k, r, !!fc.again[i], Date.now());
-        fc.q.shift();
-        if (r === 1){ fc.again[i] = 1; fc.q.splice(Math.min(fc.q.length, 3 + Math.floor(Math.random() * 3)), 0, i); }
-        else if (r === 2){ if (!fc.again[i]) fc.hard[i] = 1; }
-        else if (!fc.again[i]) fc.got[i] = 1;
-        save(); fc.flip = false; render();
-      };
-      if ($("#fcR1")) $("#fcR1").onclick = function(){ rate(1); };
-      if ($("#fcR2")) $("#fcR2").onclick = function(){ rate(2); };
-      if ($("#fcR3")) $("#fcR3").onclick = function(){ rate(3); };
-      if ($("#fcUndo")) $("#fcUndo").onclick = function(){
-        var u = fc.hist.pop(); if (!u) return;
-        fc.q = u.q; if (u.e) S.fc[u.k] = u.e; else delete S.fc[u.k];
-        [["again", "a"], ["hard", "h"], ["got", "g"]].forEach(function(p){ if (u[p[1]]) fc[p[0]][u.i] = 1; else delete fc[p[0]][u.i]; });
-        save(); fc.flip = false; render();
-      };
-      if ($("#fcTopic")) $("#fcTopic").onchange = function(){ initFc(c, fc.deck, this.value); render(); };
-      if ($("#fcDeck")) $("#fcDeck").onchange = function(){ initFc(c, this.value, fc.topic); render(); };
-      if ($("#fcShuffle")) $("#fcShuffle").onclick = function(){ fc.q = shuffle(fc.q); fc.flip = false; render(); toast("Cards shuffled"); };
-      if ($("#fcReset")) $("#fcReset").onclick = function(){ modal("Reset flashcard progress?", "All " + c.code + " cards go back to new. Cards you saved from tests stay.", [{ label: "Cancel" }, { label: "Reset", cls: "danger", fn: function(){ fcKeys(c.code).forEach(function(k){ delete S.fc[k]; }); save(); initFc(c, "due", fc.topic); render(); } }]); };
-      if ($("#fcRedo")) $("#fcRedo").onclick = function(){ var o = Object.keys(fc.again).concat(Object.keys(fc.hard)).map(Number); initFc(c, "all", "all", o); render(); };
-      if ($("#fcMore")) $("#fcMore").onclick = function(){ initFc(c, "all", fc.pool ? fc.topic : "all"); render(); };
-      if ($("#fcDel")) $("#fcDel").onclick = function(){
-        var i = fc.q[0], n = (c.cards || []).length, list = (S.myCards[c.code] || []).slice(), cd = list[i - n];
-        if (!cd) return;
-        modal("Delete this card?", "It will be removed from your " + c.code + " flashcards.", [{ label: "Cancel" }, { label: "Delete", cls: "danger", fn: function(){ list.splice(i - n, 1); S.myCards[c.code] = list; delete S.fc[cardKey(c.code, cd[0])]; save(); initFc(c, fc.deck, fc.topic); render(); toast("Card deleted"); } }]);
-      };
-    }
+    if (view.tab === "cards") bindCards(c);
     if (view.tab === "practice"){
       $("#pCount").onchange = $("#pKind").onchange = function(){ var k = $("#pKind").value, all = kindCount(c, k), n = Math.min(+$("#pCount").value || all, all); $("#pMin").value = Math.max(5, Math.round(n * 0.75)); };
       $("#pStart").onclick = function(){
@@ -1292,14 +1379,103 @@ function calcKey(k){
   var d = document.getElementById("calcD"); if (d) d.textContent = C.cur;
 }
 
+
+/* ---------- flashcards tab (and the mixed deck) ---------- */
+function bindCards(c){
+  var card = $("#fcCard"), sw = $("#fcSwipe"), swiped = false;
+  var clear = function(){ fc.flip = false; fc.ans = null; fc.opts = null; };
+  var flip = function(){ fc.flip = !fc.flip; card.classList.toggle("flip", fc.flip); };
+  if (card){
+    card.onclick = function(){ if (swiped){ swiped = false; return; } flip(); };
+    card.onkeydown = function(e){ if (e.key === "Enter"){ e.preventDefault(); flip(); } };
+  }
+  var rate = function(r){
+    var d = deckOf(c), i = fc.q[0]; if (i === undefined) return;
+    var k = fcKey(c, d[i]), e = S.fc[k];
+    fc.hist.push({ q: fc.q.slice(), k: k, e: e ? { s: e.s, due: e.due } : null, i: i, a: fc.again[i], h: fc.hard[i], g: fc.got[i] });
+    if (fc.hist.length > 50) fc.hist.shift();
+    fcRate(k, r, !!fc.again[i], Date.now());
+    fc.q.shift();
+    if (r === 1){ fc.again[i] = 1; fc.q.splice(Math.min(fc.q.length, 3 + Math.floor(Math.random() * 3)), 0, i); }
+    else if (r === 2){ if (!fc.again[i]) fc.hard[i] = 1; }
+    else if (!fc.again[i]) fc.got[i] = 1;
+    save(); clear(); fc.touched = true; render();
+  };
+  // Swipe the card: right = Got it, left = Again.
+  if (sw){
+    var x0 = null, y0 = 0, dx = 0, horiz = false;
+    sw.addEventListener("touchstart", function(e){ if (e.touches.length !== 1) return; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; horiz = false; sw.style.transition = "none"; }, { passive: true });
+    sw.addEventListener("touchmove", function(e){
+      if (x0 === null) return;
+      dx = e.touches[0].clientX - x0;
+      if (!horiz){ if (Math.abs(e.touches[0].clientY - y0) > Math.abs(dx) + 4){ x0 = null; sw.style.transition = ""; return; } if (Math.abs(dx) < 10) return; horiz = true; }
+      sw.style.transform = "translateX(" + dx + "px) rotate(" + (dx / 25) + "deg)";
+      sw.classList.toggle("go-l", dx < -FC_SWIPE); sw.classList.toggle("go-r", dx > FC_SWIPE);
+    }, { passive: true });
+    var end = function(){
+      if (x0 === null) return;
+      x0 = null; sw.style.transition = "";
+      if (horiz && Math.abs(dx) > FC_SWIPE && !fc.flip){
+        swiped = true; sw.style.transform = ""; sw.classList.remove("go-l", "go-r"); flip(); setTimeout(function(){ swiped = false; }, 350);
+      } else if (horiz && Math.abs(dx) > FC_SWIPE){
+        swiped = true; var r = dx > 0 ? 3 : 1, at = fc.q[0], cur = fc;
+        sw.style.transform = "translateX(" + (r === 3 ? 130 : -130) + "%) rotate(" + (r === 3 ? 12 : -12) + "deg)"; sw.style.opacity = "0";
+        setTimeout(function(){ if (fc === cur && fc.q[0] === at) rate(r); }, 180);
+      } else { if (horiz) swiped = true; sw.style.transform = ""; sw.classList.remove("go-l", "go-r"); setTimeout(function(){ swiped = false; }, 350); }
+    };
+    sw.addEventListener("touchend", end); sw.addEventListener("touchcancel", end);
+  }
+  var answer = function(ok, v){ fc.ans = { ok: ok, v: v }; fc.touched = true; render(); };
+  if ($("#fcForm")) $("#fcForm").onsubmit = function(e){
+    e.preventDefault();
+    var v = $("#fcIn").value; if (!v.trim()){ $("#fcIn").focus(); return; }
+    answer(fcMatch(v, fcQA(c, deckOf(c), fc.q[0]).a), v);
+  };
+  $all("[data-fco]").forEach(function(b){ b.onclick = function(){
+    if (fc.ans) return;
+    var k = +b.getAttribute("data-fco");
+    answer(fcNorm(fc.opts[k]) === fcNorm(fcQA(c, deckOf(c), fc.q[0]).a), k);
+  }; });
+  if ($("#fcShow")) $("#fcShow").onclick = function(){ answer(false, $("#fcIn") ? "" : -1); };
+  if ($("#fcMode")) $("#fcMode").onchange = function(){ S.fcMode = this.value; save(); clear(); render(); };
+  if ($("#fcR1")) $("#fcR1").onclick = function(){ rate(1); };
+  if ($("#fcR2")) $("#fcR2").onclick = function(){ rate(2); };
+  if ($("#fcR3")) $("#fcR3").onclick = function(){ rate(3); };
+  if ($("#fcUndo")) $("#fcUndo").onclick = function(){
+    var u = fc.hist.pop(); if (!u) return;
+    fc.q = u.q; if (u.e) S.fc[u.k] = u.e; else delete S.fc[u.k];
+    [["again", "a"], ["hard", "h"], ["got", "g"]].forEach(function(p){ if (u[p[1]]) fc[p[0]][u.i] = 1; else delete fc[p[0]][u.i]; });
+    save(); clear(); render();
+  };
+  if ($("#fcTopic")) $("#fcTopic").onchange = function(){ initFc(c, fc.deck, this.value); render(); };
+  if ($("#fcDeck")) $("#fcDeck").onchange = function(){ initFc(c, this.value, fc.topic); render(); };
+  if ($("#fcShuffle")) $("#fcShuffle").onclick = function(){ fc.q = shuffle(fc.q); clear(); render(); toast("Cards shuffled"); };
+  if ($("#fcReset")) $("#fcReset").onclick = function(){ modal("Reset flashcard progress?", "All " + c.code + " cards go back to new. Cards you saved from tests stay.", [{ label: "Cancel" }, { label: "Reset", cls: "danger", fn: function(){ fcKeys(c.code).forEach(function(k){ delete S.fc[k]; }); save(); initFc(c, "due", fc.topic); render(); } }]); };
+  if ($("#fcRedo")) $("#fcRedo").onclick = function(){ var o = Object.keys(fc.again).concat(Object.keys(fc.hard)).map(Number); initFc(c, "all", "all", o); render(); };
+  if ($("#fcMore")) $("#fcMore").onclick = function(){ initFc(c, "all", fc.pool ? fc.topic : "all"); render(); };
+  if ($("#fcDel")) $("#fcDel").onclick = function(){
+    var i = fc.q[0], n = (c.cards || []).length, list = (S.myCards[c.code] || []).slice(), cd = list[i - n];
+    if (!cd) return;
+    modal("Delete this card?", "It will be removed from your " + c.code + " flashcards.", [{ label: "Cancel" }, { label: "Delete", cls: "danger", fn: function(){ list.splice(i - n, 1); S.myCards[c.code] = list; delete S.fc[cardKey(c.code, cd[0])]; save(); initFc(c, fc.deck, fc.topic); render(); toast("Card deleted"); } }]);
+  };
+  // Keep the keyboard where the next answer goes.
+  var rec = $("[data-rec]"), inp = $("#fcIn");
+  try {
+    if (fc.ans && rec) rec.focus({ preventScroll: true });
+    else if (fc.touched && inp && !inp.disabled) inp.focus({ preventScroll: true });
+    else if (fc.touched && $("[data-fco]")) $("[data-fco]").focus({ preventScroll: true });
+  } catch(e){}
+}
+
 document.addEventListener("keydown", function(e){
   if ($("#modalRoot").firstChild || e.ctrlKey || e.metaKey || e.altKey) return;
   var tag = e.target && e.target.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
   var k = e.key.toLowerCase();
-  if (view.name === "course" && view.tab === "cards"){
-    if (e.repeat){ if (/^[123u ]$/.test(k)) e.preventDefault(); return; }
-    var hit = k === " " && tag !== "BUTTON" ? "#fcCard" : k === "1" ? "#fcR1" : k === "2" ? "#fcR2" : k === "3" ? "#fcR3" : k === "u" ? "#fcUndo" : null;
+  if ((view.name === "course" && view.tab === "cards") || view.name === "mix"){
+    if (e.repeat){ if (/^([1-4a-du ]|enter)$/.test(k)) e.preventDefault(); return; }
+    var pk = $("[data-fco]:not([disabled])") ? Math.max("1234".indexOf(k), "abcd".indexOf(k)) : -1;
+    var hit = pk >= 0 && k.length === 1 ? '[data-fco="' + pk + '"]' : k === "enter" && tag !== "BUTTON" ? "[data-rec]" : k === " " && tag !== "BUTTON" ? "#fcCard" : k === "1" ? "#fcR1" : k === "2" ? "#fcR2" : k === "3" ? "#fcR3" : k === "u" ? "#fcUndo" : null;
     var el = hit && $(hit);
     if (el && !el.disabled){ e.preventDefault(); el.click(); }
     return;

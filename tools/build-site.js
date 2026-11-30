@@ -53,7 +53,7 @@ COURSES.forEach(function(c){
   if (OFFICIAL[c.code]) pack.official = OFFICIAL[c.code];
   fs.writeFileSync(path.join(outDir, c.code + ".js"), "window.STUDY_PACK(" + JSON.stringify(pack) + ");\n");
   // [title, units, has study guide, number of questions, category]
-  MANIFEST[c.code] = [c.title, c.units, GUIDES[c.code] ? 1 : 0, c.mcq.length + c.fib.length, c.cat || "C"];
+  MANIFEST[c.code] = [c.title, c.units, GUIDES[c.code] ? 1 : 0, c.mcq.length + c.fib.length, c.cat || "C", (c.cards || []).length];
 });
 
 /* ---------- 3. library titles ---------- */
