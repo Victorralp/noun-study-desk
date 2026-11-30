@@ -180,6 +180,7 @@ details > summary{cursor:pointer}
 .fc .face{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:20px;border:1px solid var(--line);background:var(--surface);box-shadow:var(--shadow);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:26px;text-align:center;overflow:auto}
 .fc .back{transform:rotateY(180deg);background:var(--accent-soft)}
 .fc .term{font-size:24px;font-weight:800}
+.fc .term.long{font-size:17px;font-weight:700;text-align:left}
 .fc .def{font-size:17.5px}
 .fc .hint{position:absolute;bottom:10px;font-size:12px;color:var(--muted)}
 .fc-actions{justify-content:center;margin-top:16px}
@@ -432,3 +433,25 @@ body.exam-mode #installBtn{display:none!important}
 .g-courses{grid-template-columns:repeat(auto-fill,minmax(290px,1fr))}
 .sec-row{flex-wrap:wrap}
 .course .foot .sec-row .btn,.g-courses .foot .sec-row .btn:not(.small){flex:1 1 auto;padding:0 10px;overflow:visible}
+/* mistake bank */
+#bankSec:empty{display:none}
+.bank-card{border-left:4px solid var(--accent)}
+.bank-card .bank-n{font-size:16px;margin:6px 0}
+.bank-card .bank-n b{font-size:22px}
+.bank-card .row .btn{min-height:44px}
+.bank-next{margin:0}
+.bank-res{margin-top:14px}
+
+/* flashcards v2 */
+.fc-head{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;justify-content:space-between;margin-bottom:14px}
+.fc-stats{margin:0;font-size:15px}
+.fc-ctl{gap:10px;align-items:flex-end}
+.fc-sel select{min-height:40px;max-width:230px}
+.fc-meta{justify-content:space-between;margin-bottom:8px;gap:8px}
+.fc-left{font-size:13px;color:var(--muted);font-weight:600}
+.fc-meta .tag{max-width:70%;overflow:hidden;text-overflow:ellipsis}
+.fc-explain{text-align:center;margin:10px 0 0}
+.fc-del{text-align:center;margin-top:10px}
+.fc-sum-acts{justify-content:center}
+.rv-card{margin-top:8px}
+@media (max-width:600px){.fc-ctl{width:100%}.fc-sel{flex:1 1 40%}.fc-sel select{max-width:none;width:100%}.fc-tools{width:100%}}

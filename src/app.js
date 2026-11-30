@@ -26,14 +26,105 @@ var MATERIAL = {
 
 /* ---------- storage (this browser only) ---------- */
 var KEY = "noun-study-desk-v1-guest";
-var S = { attempts: [], known: {}, theme: null, mine: [], mode: "exam" };
+var S = { attempts: [], known: {}, theme: null, mine: [], mode: "exam", bank: {}, fc: {}, myCards: {} };
 (function(){
   var old = null;
   try { old = JSON.parse(localStorage.getItem(KEY) || localStorage.getItem("noun-study-desk-v1") || "null"); } catch(e){}
-  if (old) ["attempts", "known", "theme", "mine", "mode"].forEach(function(k){ if (old[k] != null) S[k] = old[k]; });
+  if (old) ["attempts", "known", "theme", "mine", "mode", "bank", "fc", "myCards"].forEach(function(k){ if (old[k] != null) S[k] = old[k]; });
   if (!Array.isArray(S.mine)) S.mine = [];
   if (!Array.isArray(S.attempts)) S.attempts = [];
+  ["bank", "fc", "myCards", "known"].forEach(function(k){ if (!S[k] || typeof S[k] !== "object" || Array.isArray(S[k])) S[k] = {}; });
 })();
+
+/* ---------- mistake bank: questions you got wrong or marked "Not sure" come back on a schedule.
+   S.bank[key] = { due: time it is next due, n: right answers in a row, add: time first saved }.
+   key = CODE|mcq|hash or CODE|fib|hash (hash of the question text, so it survives data reordering). ---------- */
+var DAY = 86400000, BANK_OUT = 3, BANK_MAX = 3000;
+function qHash(t){ var h = 5381; t = String(t); for (var i = 0; i < t.length; i++) h = (h * 33 + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+function qKey(code, t, q){ return code + "|" + t + "|" + qHash(q); }
+function dayEnd(){ var d = new Date(); d.setHours(23, 59, 59, 999); return d.getTime(); }
+function bankKeys(code){ return Object.keys(S.bank).filter(function(k){ return !code || k.indexOf(code + "|") === 0; }); }
+function bankDue(){ var end = dayEnd(); return bankKeys().filter(function(k){ return S.bank[k].due <= end; }); }
+// Returns "add" (new mistake), "again" (wrong again), "up" (right, wait longer), "out" (learnt, removed) or "".
+function bankUpdate(it, given, ok, unsure, now){
+  if (given === null || given === "" || given === undefined) return ""; // left blank: not a sign of what you know
+  var k = it.key || qKey(it.code, it.t, it.q), e = S.bank[k];
+  if (!ok || unsure){
+    if (!e){ S.bank[k] = { due: ok ? now + DAY : now, n: 0, add: now }; return "add"; }
+    e.n = 0; e.due = now + DAY; return "again";
+  }
+  if (!e || e.due > dayEnd()) return ""; // right, but not due yet: keep the schedule
+  e.n++;
+  if (e.n >= BANK_OUT){ delete S.bank[k]; return "out"; }
+  e.due = now + (e.n === 1 ? 3 : 7) * DAY; return "up";
+}
+function bankTrim(){
+  var ks = bankKeys(); if (ks.length <= BANK_MAX) return;
+  ks.sort(function(a, b){ return S.bank[a].add - S.bank[b].add; }).slice(0, ks.length - BANK_MAX).forEach(function(k){ delete S.bank[k]; });
+}
+// Topics scored under 60% across your past tests of this course (at least 2 questions seen).
+function weakMods(code){
+  var tot = {};
+  S.attempts.forEach(function(a){ if (a.kind === "bank" || a.kind === "weak") return; for (var m in a.mods || {}) if (m.indexOf(code + "|") === 0){ tot[m] = tot[m] || [0, 0]; tot[m][0] += a.mods[m][0]; tot[m][1] += a.mods[m][1]; } });
+  return Object.keys(tot).filter(function(m){ return tot[m][1] >= 2 && tot[m][0] / tot[m][1] < 0.6; });
+}
+
+/* ---------- flashcards: S.fc[key] = { s: step, due: time it is next due }. key = CODE|card|hash(term).
+   Got it moves a card up one step (3, 7, 21, 60 days). Hard brings it back tomorrow. Again shows it again in this round.
+   S.myCards[CODE] = cards saved from test mistakes, [front, back]. ---------- */
+var FC_STEPS = [3, 7, 21, 60], FC_NEW = 20, MY_MAX = 300;
+var FC_STOP = " about after again against along also among because before being between could during each either every from have here into just more most much must only other over same should since some such than that their them then there these they this those through under until very were what when where which while will with within would your ";
+function cardKey(code, term){ return code + "|card|" + qHash(term); }
+function deckOf(c){ return (c.cards || []).concat(S.myCards[c.code] || []); }
+function fcKeys(code){ return Object.keys(S.fc).filter(function(k){ return code ? k.indexOf(code + "|card|") === 0 : k.indexOf("|card|") > 0; }); }
+function fcDue(code){ var end = dayEnd(); return fcKeys(code).filter(function(k){ return S.fc[k].due <= end; }); }
+// r: 1 = Again, 2 = Hard, 3 = Got it. relearn = the card was rated Again earlier in this round.
+function fcRate(key, r, relearn, now){
+  var e = S.fc[key] || { s: 0, due: now };
+  if (r === 1){ e.s = 0; e.due = now; }
+  else if (r === 2) e.due = now + DAY;
+  else if (relearn){ e.s = 0; e.due = now + DAY; }
+  else { e.s++; e.due = now + FC_STEPS[Math.min(e.s, FC_STEPS.length) - 1] * DAY; }
+  S.fc[key] = e;
+}
+// Old saves kept "known" as card numbers. Turn them into scheduled cards once.
+function fcMigrate(c){
+  var old = S.known[c.code]; if (!old) return;
+  var due = Date.now() + 3 * DAY;
+  if (Array.isArray(old)) old.forEach(function(i){ var cd = c.cards && c.cards[i]; if (!cd) return; var k = cardKey(c.code, cd[0]); if (!S.fc[k]) S.fc[k] = { s: 1, due: due }; });
+  delete S.known[c.code]; save();
+}
+// Best-matching module for a card (by words shared with the module's title and key points), or -1.
+function cardMod(term, def, tx){
+  var t = String(term).toLowerCase().replace(/\(past question\)/g, "").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+  var tw = t.match(/[a-z]{4,}/g) || [], dw = String(def).toLowerCase().match(/[a-z]{5,}/g) || [];
+  var best = 0, idx = -1, tie = false;
+  for (var i = 0; i < tx.length; i++){
+    var x = tx[i], sc = 0, j;
+    if (t && x.indexOf(t) >= 0) sc += 5;
+    for (j = 0; j < tw.length; j++) if (x.indexOf(tw[j]) >= 0) sc += 1;
+    for (j = 0; j < dw.length; j++) if (FC_STOP.indexOf(" " + dw[j] + " ") < 0 && x.indexOf(dw[j]) >= 0) sc += 0.3;
+    if (sc > best){ best = sc; idx = i; tie = false; } else if (sc === best && sc > 0) tie = true;
+  }
+  return best > 0 && !tie ? idx : -1;
+}
+function cardMods(c){
+  var d = deckOf(c), sig = d.length + "|" + (d.length ? d[d.length - 1][0] : "");
+  if (c._cm && c._cmSig === sig) return c._cm;
+  var tx = (c.modules || []).map(function(m){ return (m[0] + " " + (m[1] || []).join(" ")).toLowerCase(); });
+  c._cm = d.map(function(cd){ return cardMod(cd[0], cd[1], tx); }); c._cmSig = sig;
+  return c._cm;
+}
+function saveMyCard(it){
+  var right = it.t === "mcq" ? it.opts[it.ans] : it.acc[0], list = (S.myCards[it.code] || []).slice();
+  var c = BY[it.code];
+  if (list.some(function(x){ return x[0] === it.q; }) || (c && (c.cards || []).some(function(x){ return x[0] === it.q; }))) return false;
+  list.push([it.q, right + (it.exp ? " — " + it.exp : "")]);
+  if (list.length > MY_MAX) delete S.fc[cardKey(it.code, list.shift()[0])];
+  S.myCards[it.code] = list; S.fc[cardKey(it.code, it.q)] = { s: 0, due: Date.now() }; save();
+  if (fc && fc.code === it.code) fc = null; // deck changed: rebuild the round next time the cards tab opens
+  return true;
+}
 function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} }
 
 /* ---------- helpers ---------- */
@@ -50,7 +141,6 @@ function fibCorrect(given, acc){
 function grade(p){ return p >= 70 ? "A" : p >= 60 ? "B" : p >= 50 ? "C" : p >= 45 ? "D" : p >= 40 ? "E" : "F"; }
 function pct(a, b){ return b ? Math.round(a / b * 100) : 0; }
 function fmtDate(ts){ return new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); }
-function knownList(code){ return S.known[code] || []; }
 function bestScore(code){
   var b = null;
   S.attempts.forEach(function(a){ if (a.codes.length === 1 && a.codes[0] === code && (b === null || a.pct > b)) b = a.pct; });
@@ -368,13 +458,70 @@ function startTest(code, o){
     var total = c.mcq.length + c.fib.length;
     if (!total) throw new Error("empty");
     var n = o.count == null ? Math.min(50, total) : o.count;
+    if (o.sel && !o.count) n = 0;
     var mins = o.minutes || Math.max(5, Math.round((n || total) * 0.75));
-    startExam([code], n, mins, o.kind || "mix", o.mode);
+    startExam([code], n, mins, o.kind || "mix", o.mode, o.sel);
   }).catch(function(){
     starting = false;
     if (btn && document.contains(btn)){ btn.disabled = false; btn.removeAttribute("aria-busy"); btn.innerHTML = label; }
     modal("Test not available", "Could not load the questions for " + esc(code) + ". Check your connection and try again.", [{ label: "OK" }]);
   });
+}
+
+// Review saved mistakes from every course: due ones, or all of them.
+function startBankTest(btn, all){
+  if (starting) return;
+  var keys = all ? bankKeys() : bankDue(); if (!keys.length) return;
+  var codes = []; keys.forEach(function(k){ var c = k.split("|")[0]; if (codes.indexOf(c) < 0) codes.push(c); });
+  starting = true;
+  var label = btn ? btn.innerHTML : "";
+  if (btn){ btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "Loading questions…"; }
+  announce("Loading questions…");
+  Promise.all(codes.map(function(c){ return loadCourse(c).then(function(x){ return x; }, function(){ return null; }); })).then(function(cs){
+    starting = false;
+    var ok = codes.filter(function(c, i){ return !!cs[i]; });
+    // Forget saved questions that were removed from a course.
+    ok.forEach(function(code){
+      var c = BY[code], live = {};
+      c.mcq.forEach(function(m){ live[qKey(code, "mcq", m[1])] = 1; });
+      c.fib.forEach(function(f){ live[qKey(code, "fib", f[1])] = 1; });
+      bankKeys(code).forEach(function(k){ if (!live[k]) delete S.bank[k]; });
+    });
+    save();
+    keys = keys.filter(function(k){ return S.bank[k] && ok.indexOf(k.split("|")[0]) >= 0; });
+    if (!keys.length){
+      if (btn && document.contains(btn)){ btn.disabled = false; btn.removeAttribute("aria-busy"); btn.innerHTML = label; }
+      modal("Nothing to review", ok.length < codes.length ? "Could not load the questions. Check your connection and try again." : "Those questions are no longer on the site, so they were removed from your mistake bank.", [{ label: "OK", cls: "primary" }]);
+      if (view.name === "home") refreshBank();
+      return;
+    }
+    var n = Math.min(keys.length, 50);
+    startExam(ok.filter(function(c){ return keys.some(function(k){ return k.indexOf(c + "|") === 0; }); }), n, Math.max(5, Math.round(n * 0.75)), "bank", "study", keys);
+  });
+}
+function bankHTML(){
+  var all = bankKeys(); if (!all.length) return "";
+  var due = bankDue(), h = '<div class="card bank-card"><h2 class="h-sm">Mistake bank</h2>';
+  h += '<p class="bank-n"><b>' + due.length + '</b> due today · ' + plural(all.length, "question", "questions") + ' saved</p>';
+  h += '<p class="muted small-t">Questions you got wrong or marked <b>Not sure</b> come back here. Get one right ' + BANK_OUT + ' times in a row (spread over days) and it leaves the bank.</p><div class="row">';
+  if (due.length) h += '<button class="btn primary" id="bankGo">Review ' + plural(Math.min(due.length, 50), "question", "questions") + ' now</button>';
+  else {
+    var next = Math.min.apply(null, all.map(function(k){ return S.bank[k].due; }));
+    h += '<p class="muted small-t bank-next">All done for today. Next review: <b>' + fmtDate(next) + '</b>.</p>';
+  }
+  if (all.length > due.length) h += '<button class="btn" id="bankAll">Practise all ' + all.length + ' anyway</button>';
+  return h + '</div></div>';
+}
+function fcDueHTML(){
+  var due = fcDue(); if (!due.length) return "";
+  var by = {}; due.forEach(function(k){ var c = k.split("|")[0]; by[c] = (by[c] || 0) + 1; });
+  return '<div class="card bank-card fc-due"><h2 class="h-sm">Flashcards</h2><p class="bank-n"><b>' + due.length + '</b> ' + (due.length === 1 ? "flashcard" : "flashcards") + ' due today</p><p class="muted small-t">Cards come back just before you would forget them. Pick a course:</p><div class="row">' + Object.keys(by).sort().map(function(c){ return '<a class="btn" data-fcgo="' + esc(c) + '" href="#/course/' + esc(c) + '/cards">' + esc(c) + ' · ' + by[c] + '</a>'; }).join("") + '</div></div>';
+}
+function refreshBank(){
+  var el = $("#bankSec"); if (!el) return;
+  el.innerHTML = bankHTML() + fcDueHTML();
+  if ($("#bankGo")) $("#bankGo").onclick = function(){ startBankTest(this, false); };
+  if ($("#bankAll")) $("#bankAll").onclick = function(){ startBankTest(this, true); };
 }
 
 /* ===== HOME ===== */
@@ -384,6 +531,7 @@ function homeHTML(){
   h += '<label class="f big-search"><span>Your course code or title</span><input type="search" id="gQ" autocomplete="off" autocapitalize="characters" enterkeyhint="search" placeholder="e.g. GST101"></label>';
   h += '<div class="common"><span class="muted">Courses every student takes:</span>' + COMMON.map(function(k){ return '<button class="chip-btn" data-pick="' + k + '">' + k + '</button>'; }).join("") + '</div>';
   h += '</div><p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut" class="g-out"></div>';
+  h += '<section id="bankSec"></section>';
   h += '<section id="mineSec">' + mineHTML() + '</section>';
   if (S.attempts.length) h += '<section><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
   h += '<section><details class="card small faq"><summary aria-expanded="false"><h2>Questions people ask</h2></summary>';
@@ -541,32 +689,80 @@ function notesHTML(c){
   }).join("") + '</div>' + nextBtns();
   return h;
 }
-function initFc(c, onlyUnknown){
-  var known = knownList(c.code);
-  var order = c.cards.map(function(_, i){ return i; }).filter(function(i){ return !onlyUnknown || known.indexOf(i) < 0; });
-  fc = { code: c.code, order: order, pos: 0, flip: false, onlyUnknown: !!onlyUnknown };
+function initFc(c, deck, topic, only){
+  fcMigrate(c);
+  var d = deckOf(c), cm = cardMods(c), end = dayEnd(), due = [], fresh = [], all = [];
+  d.forEach(function(cd, i){
+    if (only ? only.indexOf(i) < 0 : topic !== "all" && String(cm[i]) !== String(topic)) return;
+    var e = S.fc[cardKey(c.code, cd[0])];
+    all.push(i);
+    if (!e) fresh.push(i); else if (e.due <= end) due.push(i);
+  });
+  var q;
+  if (only || deck === "all") q = shuffle(all);
+  else {
+    due.sort(function(a, b){ return S.fc[cardKey(c.code, d[a][0])].due - S.fc[cardKey(c.code, d[b][0])].due; });
+    q = due.concat(fresh.slice(0, FC_NEW));
+  }
+  fc = { code: c.code, deck: only ? "all" : deck, topic: only ? "all" : topic, q: q, flip: false, again: {}, hard: {}, got: {}, hist: [], pool: all.length };
 }
 function cardsHTML(c){
-  if (!fc || fc.code !== c.code) initFc(c, false);
-  var known = knownList(c.code);
-  var h = '<h2 class="sr-only">Flashcards</h2><div class="row fc-head"><span class="muted">Known ' + known.length + ' of ' + c.cards.length + '</span><span class="row">';
-  h += '<button class="btn small" id="fcShuffle">Shuffle</button><button class="btn small" id="fcMode">' + (fc.onlyUnknown ? "Show all cards" : "Only cards I don't know") + '</button><button class="btn small" id="fcReset">Reset known</button></span></div>';
-  if (!fc.order.length || fc.pos >= fc.order.length){
-    return h + '<div class="card empty"><h3>' + (fc.order.length ? "Deck finished" : "You know every card") + '</h3><p>Known ' + known.length + ' of ' + c.cards.length + '.</p><button class="btn primary" id="fcAgain">Go again</button></div>';
+  if (!fc || fc.code !== c.code) initFc(c, "due", "all");
+  var d = deckOf(c), cm = cardMods(c), mods = c.modules || [], end = dayEnd();
+  if (!d.length) return '<div class="card empty fc-empty"><h3>No flashcards yet</h3><p>This course has no flashcards. Wrong answers from your practice tests can be saved as cards from the result page.</p></div>';
+  var keys = d.map(function(cd){ return cardKey(c.code, cd[0]); });
+  var known = keys.filter(function(k){ return S.fc[k] && S.fc[k].s >= 1; }).length;
+  var dueN = keys.filter(function(k){ return S.fc[k] && S.fc[k].due <= end; }).length;
+  var h = '<h2 class="sr-only">Flashcards</h2><div class="fc-head"><p class="fc-stats">Known <b>' + known + '</b> of ' + d.length + ' · <b>' + dueN + '</b> due today</p><div class="row fc-ctl">';
+  h += '<label class="f fc-sel">Topic<select id="fcTopic"><option value="all">All topics</option>' + mods.map(function(m, i){
+    var n = cm.filter(function(x){ return x === i; }).length;
+    return n ? '<option value="' + i + '"' + (String(fc.topic) === String(i) ? " selected" : "") + '>' + esc(m[0]) + ' (' + n + ')</option>' : "";
+  }).join("") + '</select></label>';
+  h += '<label class="f fc-sel">Cards<select id="fcDeck"><option value="due">Due and new</option><option value="all"' + (fc.deck === "all" ? " selected" : "") + '>All cards</option></select></label>';
+  h += '<div class="row fc-tools"><button class="btn small" id="fcShuffle">Shuffle</button><button class="btn small" id="fcReset">Reset progress</button></div></div></div>';
+  var undo = '<button class="btn" id="fcUndo" aria-label="Undo last card"' + (fc.hist.length ? "" : " disabled") + '>Undo</button>';
+  if (!fc.q.length){
+    var nGot = Object.keys(fc.got).length, nHard = Object.keys(fc.hard).length, nAgain = Object.keys(fc.again).length;
+    if (!nGot && !nHard && !nAgain){
+      var nx = keys.filter(function(k){ return S.fc[k] && S.fc[k].due > end; }).map(function(k){ return S.fc[k].due; });
+      return h + '<div class="card empty fc-empty"><h3>' + (fc.pool ? "All caught up" : "No cards here") + '</h3><p>' + (fc.pool ? "No cards are due right now." + (nx.length ? " Next review: <b>" + fmtDate(Math.min.apply(null, nx)) + "</b>." : "") : "No flashcards match this topic.") + '</p><button class="btn primary" id="fcMore">Study all cards</button></div>';
+    }
+    var redo = nHard + nAgain;
+    h += '<div class="card empty fc-sum"><h3>Round done</h3><p><b>' + nGot + '</b> got it first time · <b>' + nHard + '</b> hard · <b>' + nAgain + '</b> needed again</p>';
+    h += '<p class="muted small-t">Hard cards come back tomorrow. Cards you got right come back in a few days.</p><div class="row fc-sum-acts">' + undo;
+    if (redo) h += '<button class="btn primary" id="fcRedo">Go over the ' + redo + ' again</button>';
+    return h + '<button class="btn' + (redo ? "" : " primary") + '" id="fcMore">Study all cards</button></div></div>';
   }
-  var i = fc.order[fc.pos], card = c.cards[i];
-  h += '<div class="fc-stage"><div class="fc ' + (fc.flip ? "flip" : "") + '" id="fcCard" tabindex="0" role="button" aria-label="Flip card"><div class="face"><div class="qnum">' + (fc.pos + 1) + ' / ' + fc.order.length + '</div><div class="term">' + esc(card[0]) + '</div><div class="hint">Tap to flip</div></div><div class="face back"><div class="def">' + esc(card[1]) + '</div><div class="hint">' + esc(card[0]) + '</div></div></div>';
-  h += '<div class="row fc-actions"><button class="btn" id="fcPrev" aria-label="Previous card" ' + (fc.pos ? "" : "disabled") + '>←</button><button class="btn danger" id="fcNo">Still learning</button><button class="btn primary" id="fcYes">I know it</button></div><p class="keys-hint"><span class="kbd">Space</span> flip · <span class="kbd">1</span> still learning · <span class="kbd">2</span> know it · <span class="kbd">←</span> back</p></div>';
-  return h;
+  var i = fc.q[0], cd = d[i], mi = cm[i], mine = i >= (c.cards || []).length, long = String(cd[0]).length > 70;
+  h += '<div class="fc-stage"><div class="row fc-meta"><span class="fc-left">' + fc.q.length + ' left</span>' + (mi >= 0 && mods[mi] ? '<span class="tag">' + esc(mods[mi][0]) + '</span>' : "") + (mine ? '<span class="tag uns">Your card</span>' : "") + '</div>';
+  h += '<div class="fc ' + (fc.flip ? "flip" : "") + '" id="fcCard" tabindex="0" role="button" aria-label="Flip card"><div class="face"><div class="term' + (long ? " long" : "") + '">' + esc(cd[0]) + '</div><div class="hint">Tap to see the answer</div></div><div class="face back"><div class="def">' + esc(cd[1]) + '</div>' + (long ? "" : '<div class="hint">' + esc(cd[0]) + '</div>') + '</div></div>';
+  h += '<div class="row fc-actions">' + undo + '<button class="btn danger" id="fcR1">Again</button><button class="btn" id="fcR2">Hard</button><button class="btn primary" id="fcR3">Got it</button></div>';
+  h += '<p class="muted small-t fc-explain"><b>Again</b>: see it again in this round · <b>Hard</b>: tomorrow · <b>Got it</b>: in a few days</p>';
+  h += '<p class="keys-hint"><span class="kbd">Space</span> flip · <span class="kbd">1</span> again · <span class="kbd">2</span> hard · <span class="kbd">3</span> got it · <span class="kbd">U</span> undo</p>';
+  if (mine) h += '<p class="fc-del"><button class="btn small" id="fcDel">Delete this card</button></p>';
+  return h + '</div>';
+}
+function weakCount(c, mods){
+  var w = {}; mods.forEach(function(m){ w[m] = 1; });
+  return c.mcq.filter(function(m){ return w[c.code + "|" + m[0]]; }).length + c.fib.filter(function(f){ return w[c.code + "|" + f[0]]; }).length;
+}
+function kindCount(c, k){
+  if (k === "pq") return pqCount(c);
+  if (k === "orig") return c.mcq.length + c.fib.length - pqCount(c);
+  if (k === "mcq") return c.mcq.length;
+  if (k === "fib") return c.fib.length;
+  if (k === "bank") return bankKeys(c.code).length;
+  if (k === "weak") return weakCount(c, weakMods(c.code));
+  return c.mcq.length + c.fib.length;
 }
 function practiceHTML(c){
-  var n = c.mcq.length + c.fib.length, pq = pqCount(c);
+  var n = c.mcq.length + c.fib.length, pq = pqCount(c), nb = bankKeys(c.code).length, wm = weakMods(c.code), nw = wm.length ? weakCount(c, wm) : 0;
   var h = '<div class="grid g-2"><div class="card"><h2>Start a practice test</h2><p class="muted small-t">' + plural(c.mcq.length, "multiple-choice", "multiple-choice") + ' and ' + c.fib.length + ' fill-in-the-gap questions' + (pq ? ', including <b>' + pq + ' real past questions</b>' : "") + '.</p>';
   h += modeHTML("pMode");
   h += '<div class="grid g-form">';
   h += '<label class="f">Questions<select id="pCount"><option value="10">10</option><option value="20">20</option>' + (n >= 50 ? '<option value="50" selected>50</option>' : "") + (n >= 100 ? '<option value="100">100</option>' : "") + '<option value="0"' + (n >= 50 ? "" : " selected") + '>All (' + n + ')</option></select></label>';
   h += '<label class="f">Minutes<input type="number" id="pMin" inputmode="numeric" min="1" max="180" value="' + Math.max(5, Math.round((n >= 50 ? 50 : n) * 0.75)) + '"></label>';
-  h += '<label class="f span-2">Question type<select id="pKind"><option value="mix">Multiple choice + fill-in-the-gap</option><option value="mcq">Multiple choice only</option><option value="fib">Fill-in-the-gap only</option>' + (pq ? '<option value="pq">Past questions only (' + pq + ')</option><option value="orig">New practice questions only</option>' : "") + '</select></label>';
+  h += '<label class="f span-2">Question type<select id="pKind"><option value="mix">Multiple choice + fill-in-the-gap</option><option value="mcq">Multiple choice only</option><option value="fib">Fill-in-the-gap only</option>' + (pq ? '<option value="pq">Past questions only (' + pq + ')</option><option value="orig">New practice questions only</option>' : "") + (nb ? '<option value="bank">My mistakes (' + nb + ')</option>' : "") + (nw ? '<option value="weak">My weak topics (' + plural(wm.length, "topic", "topics") + ', ' + nw + ' questions)</option>' : "") + '</select></label>';
   h += '</div><button class="btn primary block" id="pStart">Start practice test</button></div>';
   h += '<div class="card"><h2>Tips for the exam</h2><ul class="tips"><li>Answer every question. There is no penalty for a wrong answer.</li><li>Fill-in-the-gap is marked by computer, so spelling must be exact.</li><li>Flag hard questions and come back to them using the number grid.</li><li class="keys-hint">Keys: <span class="kbd">A</span>–<span class="kbd">D</span> pick an option, <span class="kbd">N</span>/<span class="kbd">P</span> or the arrow keys move between questions, <span class="kbd">F</span> flags.</li></ul></div></div>';
   var mine = S.attempts.filter(function(a){ return a.codes.length === 1 && a.codes[0] === c.code; }).slice(-8).reverse();
@@ -575,27 +771,31 @@ function practiceHTML(c){
 }
 
 /* ===== EXAM ===== */
-function startExam(codes, count, minutes, kind, mode){
-  var items = [];
+// sel: question keys (kind "bank") or "CODE|topic" strings (kind "weak").
+function startExam(codes, count, minutes, kind, mode, sel){
+  var items = [], want = {};
+  (sel || []).forEach(function(k){ want[k] = 1; });
   codes.forEach(function(code){
     var c = BY[code];
-    var keep = function(isPq){ return kind === "pq" ? isPq : kind === "orig" ? !isPq : true; };
+    var keep = function(isPq, key, mod){ return kind === "bank" ? !!want[key] : kind === "weak" ? !!want[code + "|" + mod] : kind === "pq" ? isPq : kind === "orig" ? !isPq : true; };
     if (kind !== "fib") c.mcq.forEach(function(m){
-      if (!keep(!!m[5])) return;
+      var key = qKey(code, "mcq", m[1]);
+      if (!keep(!!m[5], key, m[0])) return;
       var order = shuffle(m[2].map(function(_, i){ return i; }));
-      items.push({ t: "mcq", code: code, mod: m[0], q: m[1], opts: order.map(function(i){ return m[2][i]; }), ans: order.indexOf(m[3]), exp: m[4] || "", pq: !!m[5] });
+      items.push({ t: "mcq", code: code, mod: m[0], q: m[1], opts: order.map(function(i){ return m[2][i]; }), ans: order.indexOf(m[3]), exp: m[4] || "", pq: !!m[5], key: key });
     });
-    if (kind !== "mcq") c.fib.forEach(function(f){ if (keep(!!f[4])) items.push({ t: "fib", code: code, mod: f[0], q: f[1], acc: f[2], exp: f[3] || "", pq: !!f[4] }); });
+    if (kind !== "mcq") c.fib.forEach(function(f){ var key = qKey(code, "fib", f[1]); if (keep(!!f[4], key, f[0])) items.push({ t: "fib", code: code, mod: f[0], q: f[1], acc: f[2], exp: f[3] || "", pq: !!f[4], key: key }); });
   });
   if (!items.length){ modal("No questions", "There are no questions of that type for this course. Pick another question type.", [{ label: "OK" }]); return; }
   items = shuffle(items);
+  if (kind === "bank") items.sort(function(a, b){ return (S.bank[a.key] ? S.bank[a.key].due : Infinity) - (S.bank[b.key] ? S.bank[b.key].due : Infinity); }); // most overdue first
   if (count && count < items.length) items = items.slice(0, count);
   items.sort(function(a, b){ return (a.t === "fib") - (b.t === "fib"); });
   minutes = Math.max(1, Math.min(180, +minutes || 30));
   mode = mode === "study" ? "study" : "exam";
   S.mode = mode; save();
   var blank = function(v){ return items.map(function(){ return v; }); };
-  X = { codes: codes, kind: kind, items: items, ans: blank(null), flag: blank(false), unsure: blank(false), locked: blank(false), strike: items.map(function(){ return []; }), time: blank(0), qAt: Date.now(), rid: String(Date.now()) + Math.random(), instant: mode === "study", cur: 0, minutes: minutes, start: Date.now(), endAt: Date.now() + minutes * 60000, done: false };
+  X = { codes: codes, kind: kind, sel: sel || null, items: items, ans: blank(null), flag: blank(false), unsure: blank(false), locked: blank(false), strike: items.map(function(){ return []; }), time: blank(0), qAt: Date.now(), rid: String(Date.now()) + Math.random(), instant: mode === "study", cur: 0, minutes: minutes, start: Date.now(), endAt: Date.now() + minutes * 60000, done: false };
   // Ask the browser not to clear saved progress when the phone is low on space.
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){}); } catch(e){}
   clearRun(); // a new test replaces any unfinished one left in the save slot
@@ -656,7 +856,7 @@ function resumeRun(r){
   if (!X.instant && r.left <= 0){ finishExam(true); return; }
   startTimer();
 }
-function examTitle(){ var c = BY[X.codes[0]]; return X.codes.length > 1 ? "Mixed test · " + X.codes.length + " courses" : X.codes[0] + " · " + (c ? c.title : ""); }
+function examTitle(){ var c = BY[X.codes[0]]; if (X.kind === "bank") return "Mistake review" + (X.codes.length === 1 ? " · " + X.codes[0] : ""); if (X.kind === "weak") return X.codes[0] + " · Weak topics"; return X.codes.length > 1 ? "Mixed test · " + X.codes.length + " courses" : X.codes[0] + " · " + (c ? c.title : ""); }
 function examHTML(){
   var it = X.items[X.cur], i = X.cur, n = X.items.length, answered = X.ans.filter(function(a){ return a !== null && a !== ""; }).length;
   var h = '<h1 class="sr-only">Practice test: ' + esc(examTitle()) + '</h1>';
@@ -741,7 +941,10 @@ function finishExam(timeUp){
     var key = it.code + "|" + it.mod; mods[key] = mods[key] || [0, 0]; mods[key][1]++; if (ok) mods[key][0]++;
     return ok;
   });
-  var attempt = { date: Date.now(), codes: X.codes, total: X.items.length, correct: correct, pct: pct(correct, X.items.length), used: Math.round((Math.min(Date.now(), X.endAt) - X.start) / 1000), mods: mods };
+  var now = Date.now(), bk = { add: 0, again: 0, up: 0, out: 0 };
+  X.items.forEach(function(it, k){ var r = bankUpdate(it, X.ans[k], X.res[k], X.unsure && X.unsure[k], now); if (r) bk[r]++; });
+  bankTrim(); X.bank = bk;
+  var attempt = { date: Date.now(), codes: X.codes, total: X.items.length, correct: correct, pct: pct(correct, X.items.length), used: Math.round((Math.min(Date.now(), X.endAt) - X.start) / 1000), mods: mods, kind: X.kind };
   X.attempt = attempt;
   S.attempts.push(attempt); if (S.attempts.length > 200) S.attempts = S.attempts.slice(-200);
   save();
@@ -771,6 +974,15 @@ function resultHTML(){
   var h = '<a class="btn small back-home" href="#/">← Home</a><div class="page-head"><h1>Your result' + (one ? " · " + esc(one) : "") + '</h1></div>';
   if (X.timeUp) h += '<div class="notice">Time up. Your test was finished automatically.</div>';
   h += '<div class="card"><div class="score-ring"><div class="grade ' + (g === "F" ? "f" : "") + '">' + g + '</div><div><div class="big">' + a.pct + '%</div><div class="muted">' + a.correct + ' of ' + a.total + ' correct · ' + Math.floor(a.used / 60) + 'm ' + (a.used % 60) + 's used · ' + (X.instant ? "Study mode" : "Real exam mode") + '</div></div><span class="spacer"></span><div class="row"><button class="btn" id="retry">Retake</button>' + (one ? reviseLink(one, "Revise " + one) : "") + '</div></div></div>';
+  var bk = X.bank;
+  if (bk && (bk.add || bk.again || bk.up || bk.out)){
+    var bits = [];
+    if (bk.add) bits.push("<b>" + bk.add + "</b> new");
+    if (bk.again) bits.push("<b>" + bk.again + "</b> missed again");
+    if (bk.up) bits.push("<b>" + bk.up + "</b> right (they come back later)");
+    if (bk.out) bits.push("<b>" + bk.out + "</b> learnt and removed");
+    h += '<div class="card bank-res"><h2 class="h-sm">Mistake bank</h2><p>' + bits.join(" · ") + '.</p><p class="muted small-t">' + plural(bankKeys().length, "question", "questions") + ' saved, <b>' + bankDue().length + '</b> due today. Review them from the home page.</p></div>';
+  }
   h += '<div class="card share-site"><h2 class="h-sm">Share your score</h2><p class="muted">Help your coursemates practise too.</p>' + waBtn("I scored " + a.pct + "% on " + (one || "a mixed") + " practice test on Study Desk. Practise free here: " + SITE_URL, "Share on WhatsApp") + '</div>';
   h += '<section><h2>By topic</h2><div class="card scroll-x"><table><thead><tr><th>Topic</th><th>Score</th><th style="width:30%"><span class="sr-only">Bar</span></th></tr></thead><tbody>';
   Object.keys(a.mods).sort(function(p, q){ return pct(a.mods[p][0], a.mods[p][1]) - pct(a.mods[q][0], a.mods[q][1]); }).forEach(function(k){
@@ -795,6 +1007,7 @@ function resultHTML(){
     if (!ok) h += '<div class="small-t">Your answer: <span class="yours">' + esc(yours) + '</span></div>';
     h += '<div class="small-t">Answer: <span class="right">' + esc(right) + '</span>' + (it.t === "fib" && it.acc.length > 1 ? ' <span class="muted">(also accepted: ' + esc(it.acc.slice(1).join(", ")) + ')</span>' : "") + '</div>';
     if (it.exp) h += '<div class="muted small-t">' + esc(it.exp) + '</div>';
+    if (!ok){ var sv = (S.myCards[it.code] || []).some(function(x){ return x[0] === it.q; }); h += '<button class="btn small rv-card" data-mk="' + k + '"' + (sv ? ' disabled>Saved as flashcard' : '>Save as flashcard') + '</button>'; }
     h += '<a class="rv-report" href="' + reportURL(it) + '" target="_blank" rel="noopener noreferrer" aria-label="Report a problem with question ' + (k + 1) + ' (opens GitHub in a new tab)">Report a problem with this question<span class="sr-only"> (opens GitHub in a new tab)</span></a>';
     h += '</div>';
   });
@@ -899,6 +1112,7 @@ function bind(){
   });
 
   if (view.name === "home"){
+    refreshBank();
     var gq = $("#gQ"), gt = null;
     $all("[data-pick]").forEach(function(b){ b.onclick = function(){ gq.value = b.getAttribute("data-pick"); guestFill(); var o = $("#gOut"); if (o) o.scrollIntoView({ block: "nearest", behavior: "smooth" }); }; });
     gq.oninput = function(){ clearTimeout(gt); gt = setTimeout(guestFill, 120); };
@@ -940,22 +1154,45 @@ function bind(){
       var card = $("#fcCard");
       var flip = function(){ fc.flip = !fc.flip; card.classList.toggle("flip", fc.flip); };
       if (card){ card.onclick = flip; card.onkeydown = function(e){ if (e.key === "Enter"){ e.preventDefault(); flip(); } }; }
-      var mark = function(know){
-        var i = fc.order[fc.pos], list = knownList(c.code).slice(), at = list.indexOf(i);
-        if (know && at < 0) list.push(i); if (!know && at >= 0) list.splice(at, 1);
-        S.known[c.code] = list; save(); fc.pos++; fc.flip = false; render();
+      var rate = function(r){
+        var d = deckOf(c), i = fc.q[0]; if (i === undefined) return;
+        var k = cardKey(c.code, d[i][0]), e = S.fc[k];
+        fc.hist.push({ q: fc.q.slice(), k: k, e: e ? { s: e.s, due: e.due } : null, i: i, a: fc.again[i], h: fc.hard[i], g: fc.got[i] });
+        if (fc.hist.length > 50) fc.hist.shift();
+        fcRate(k, r, !!fc.again[i], Date.now());
+        fc.q.shift();
+        if (r === 1){ fc.again[i] = 1; fc.q.splice(Math.min(fc.q.length, 3 + Math.floor(Math.random() * 3)), 0, i); }
+        else if (r === 2){ if (!fc.again[i]) fc.hard[i] = 1; }
+        else if (!fc.again[i]) fc.got[i] = 1;
+        save(); fc.flip = false; render();
       };
-      if ($("#fcYes")) $("#fcYes").onclick = function(){ mark(true); };
-      if ($("#fcNo")) $("#fcNo").onclick = function(){ mark(false); };
-      if ($("#fcPrev")) $("#fcPrev").onclick = function(){ fc.pos = Math.max(0, fc.pos - 1); fc.flip = false; render(); };
-      $("#fcShuffle").onclick = function(){ fc.order = shuffle(fc.order); fc.pos = 0; fc.flip = false; render(); toast("Deck shuffled"); };
-      $("#fcMode").onclick = function(){ initFc(c, !fc.onlyUnknown); render(); };
-      $("#fcReset").onclick = function(){ modal("Reset known cards?", "All " + c.code + " cards will be marked as not known.", [{ label: "Cancel" }, { label: "Reset", cls: "danger", fn: function(){ S.known[c.code] = []; save(); initFc(c, fc.onlyUnknown); render(); } }]); };
-      if ($("#fcAgain")) $("#fcAgain").onclick = function(){ initFc(c, fc.onlyUnknown); render(); };
+      if ($("#fcR1")) $("#fcR1").onclick = function(){ rate(1); };
+      if ($("#fcR2")) $("#fcR2").onclick = function(){ rate(2); };
+      if ($("#fcR3")) $("#fcR3").onclick = function(){ rate(3); };
+      if ($("#fcUndo")) $("#fcUndo").onclick = function(){
+        var u = fc.hist.pop(); if (!u) return;
+        fc.q = u.q; if (u.e) S.fc[u.k] = u.e; else delete S.fc[u.k];
+        [["again", "a"], ["hard", "h"], ["got", "g"]].forEach(function(p){ if (u[p[1]]) fc[p[0]][u.i] = 1; else delete fc[p[0]][u.i]; });
+        save(); fc.flip = false; render();
+      };
+      if ($("#fcTopic")) $("#fcTopic").onchange = function(){ initFc(c, fc.deck, this.value); render(); };
+      if ($("#fcDeck")) $("#fcDeck").onchange = function(){ initFc(c, this.value, fc.topic); render(); };
+      if ($("#fcShuffle")) $("#fcShuffle").onclick = function(){ fc.q = shuffle(fc.q); fc.flip = false; render(); toast("Cards shuffled"); };
+      if ($("#fcReset")) $("#fcReset").onclick = function(){ modal("Reset flashcard progress?", "All " + c.code + " cards go back to new. Cards you saved from tests stay.", [{ label: "Cancel" }, { label: "Reset", cls: "danger", fn: function(){ fcKeys(c.code).forEach(function(k){ delete S.fc[k]; }); save(); initFc(c, "due", fc.topic); render(); } }]); };
+      if ($("#fcRedo")) $("#fcRedo").onclick = function(){ var o = Object.keys(fc.again).concat(Object.keys(fc.hard)).map(Number); initFc(c, "all", "all", o); render(); };
+      if ($("#fcMore")) $("#fcMore").onclick = function(){ initFc(c, "all", fc.pool ? fc.topic : "all"); render(); };
+      if ($("#fcDel")) $("#fcDel").onclick = function(){
+        var i = fc.q[0], n = (c.cards || []).length, list = (S.myCards[c.code] || []).slice(), cd = list[i - n];
+        if (!cd) return;
+        modal("Delete this card?", "It will be removed from your " + c.code + " flashcards.", [{ label: "Cancel" }, { label: "Delete", cls: "danger", fn: function(){ list.splice(i - n, 1); S.myCards[c.code] = list; delete S.fc[cardKey(c.code, cd[0])]; save(); initFc(c, fc.deck, fc.topic); render(); toast("Card deleted"); } }]);
+      };
     }
     if (view.tab === "practice"){
-      $("#pCount").onchange = $("#pKind").onchange = function(){ var k = $("#pKind").value, n = +$("#pCount").value || (k === "pq" ? pqCount(c) : k === "orig" ? c.mcq.length + c.fib.length - pqCount(c) : c.mcq.length + c.fib.length); $("#pMin").value = Math.max(5, Math.round(n * 0.75)); };
-      $("#pStart").onclick = function(){ startTest(c.code, { mode: modeVal("pMode"), btn: this, count: +$("#pCount").value, minutes: +$("#pMin").value, kind: $("#pKind").value }); };
+      $("#pCount").onchange = $("#pKind").onchange = function(){ var k = $("#pKind").value, all = kindCount(c, k), n = Math.min(+$("#pCount").value || all, all); $("#pMin").value = Math.max(5, Math.round(n * 0.75)); };
+      $("#pStart").onclick = function(){
+        var k = $("#pKind").value, sel = k === "bank" ? bankKeys(c.code) : k === "weak" ? weakMods(c.code) : null;
+        startTest(c.code, { mode: modeVal("pMode"), btn: this, count: +$("#pCount").value, minutes: +$("#pMin").value, kind: k, sel: sel });
+      };
     }
   }
 
@@ -993,10 +1230,11 @@ function bind(){
 
   if (view.name === "result"){
     $all("[data-filter]").forEach(function(b){ b.onclick = function(){ view.filter = b.getAttribute("data-filter"); render(); }; });
+    $all(".rv-card").forEach(function(b){ b.onclick = function(){ var it = X.items[+b.getAttribute("data-mk")]; if (saveMyCard(it)) toast("Saved. It is due today in your " + it.code + " flashcards."); b.disabled = true; b.textContent = "Saved as flashcard"; }; });
     $("#retry").onclick = function(){
       var x = X, btn = this; btn.disabled = true; btn.textContent = "Loading…";
       // After a resumed test the course packs may not be loaded yet.
-      Promise.all(x.codes.map(function(c){ return BY[c] ? BY[c] : ensureCourse(c); })).then(function(){ startExam(x.codes, x.items.length, x.minutes, x.kind || "mix", x.instant ? "study" : "exam"); }, function(){ btn.disabled = false; btn.textContent = "Retake"; modal("Could not load the course", "Check your connection and try again.", [{ label: "OK", cls: "primary" }]); });
+      Promise.all(x.codes.map(function(c){ return BY[c] ? BY[c] : loadCourse(c); })).then(function(){ startExam(x.codes, x.items.length, x.minutes, x.kind || "mix", x.instant ? "study" : "exam", x.sel); }, function(){ btn.disabled = false; btn.textContent = "Retake"; modal("Could not load the course", "Check your connection and try again.", [{ label: "OK", cls: "primary" }]); });
     };
   }
 }
@@ -1060,7 +1298,8 @@ document.addEventListener("keydown", function(e){
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
   var k = e.key.toLowerCase();
   if (view.name === "course" && view.tab === "cards"){
-    var hit = k === " " && tag !== "BUTTON" ? "#fcCard" : k === "1" ? "#fcNo" : k === "2" ? "#fcYes" : k === "arrowleft" ? "#fcPrev" : null;
+    if (e.repeat){ if (/^[123u ]$/.test(k)) e.preventDefault(); return; }
+    var hit = k === " " && tag !== "BUTTON" ? "#fcCard" : k === "1" ? "#fcR1" : k === "2" ? "#fcR2" : k === "3" ? "#fcR3" : k === "u" ? "#fcUndo" : null;
     var el = hit && $(hit);
     if (el && !el.disabled){ e.preventDefault(); el.click(); }
     return;
