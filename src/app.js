@@ -330,10 +330,12 @@ function unlockCourse(code){ PREM_CODE = code || ""; go({ name: "premium" }); }
 function showGate(e, code, retry){
   var g = e && e.gate || "offline";
   if (g === "cancel") return;
+  if (g === "pay" && !priceInfo && PAY_API && !e._p){ e._p = 1; var again = function(){ showGate(e, code, retry); }; return payApi("/").then(function(d){ if (d && d.prices && !priceInfo) priceInfo = d; again(); }, again); }
   if (g === "sign_in") return modal("Sign in to practise", "<p>Sign in with Google to take practice tests. Your <b>first test on each course is free</b>.</p><p class=\"muted small-t\">Anything you buy is saved to your Google account, so it works on any phone you sign in on.</p>", [
     { label: "Not now" },
     { label: "Sign in with Google", cls: "primary", fn: function(){ signInFlow().then(function(){ if (retry) retry(); }, function(x){ showGate(x, code, retry); }); } }
   ]);
+  if (g === "pay" && payOff()) return modal("Your free " + esc(code) + " test is used", "<p>Full " + esc(code) + " practice costs <b>" + naira(planPrice("course") || 500) + "</b>. <b>Payments open soon.</b> Check back in a few days.</p><p class=\"muted small-t\">Notes, flashcards, past question files and course material stay free.</p>", [{ label: "OK", cls: "primary" }]);
   if (g === "pay") return modal("Your free " + esc(code) + " test is used", "<p>Unlock every " + esc(code) + " practice question for <b>" + naira(planPrice("course") || 500) + "</b> (180 days), or every course for " + naira(planPrice("semester") || 6000) + ".</p><p class=\"muted small-t\">Notes, flashcards, past question files and course material stay free.</p>", [
     { label: "Not now" },
     { label: "Unlock " + esc(code), cls: "primary", fn: function(){ unlockCourse(code); } }
@@ -533,8 +535,8 @@ function render(push){
 }
 
 /* ===== PREMIUM (Monnify checkout via the paywall Worker; secret keys live only on the Worker) ===== */
-// Empty PAY_API hides every premium entry point. Set the deployed Worker URL here when it is live.
-var PAY_API = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? "http://localhost:8787" : "";
+// Empty PAY_API hides every premium entry point. Live site uses the production API on Vercel.
+var PAY_API = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? "http://localhost:8787" : /\.github\.io$/.test(location.hostname) ? "https://study-desk-api.vercel.app/api" : "";
 // Optional Firebase (Google sign-in + Analytics). Paste the web app config from the Firebase console
 // (Project settings > Your apps). It is public by design. Empty apiKey = sign-in and Analytics stay off.
 var FIREBASE_CONFIG = { apiKey: "AIzaSyDzZPncgSpsPrdRhQ7a9redCCfwsiIMp_A", authDomain: "studybuddy-b0a27.firebaseapp.com", projectId: "studybuddy-b0a27", appId: "1:1067940767706:web:ec8531a5158e93517102e3", measurementId: "G-48Q3NWKDBZ" }; // public web key (not secret)
@@ -547,6 +549,7 @@ function track(name, params){
 function loadFirebase(){
   if (!fbOn || loadFirebase.done) return;
   loadFirebase.done = true;
+  if (PAY_API && !priceInfo) payApi("/").then(function(d){ if (d && d.prices && !priceInfo) priceInfo = d; }, function(){});
   window.SD_FIREBASE_CONFIG = FIREBASE_CONFIG;
   window.addEventListener("sdfb-ready", function(){ window.SDFB.onChange(function(u){ var uid = u ? u.uid : ""; if (lastUid !== null && uid !== lastUid) resetQuestions(); var changed = lastUid !== uid; lastUid = uid; if (changed && view.name === "course" && view.tab === "practice") render(); updateHeadAcct(); if (view.name === "premium") updateAcct(); if (view.name === "account") render(); if (u && acctOn() && !getPass()) accountRestore(); }); });
   var s = document.createElement("script"); s.type = "module"; s.src = "js/fb.js";
@@ -635,6 +638,7 @@ function payApi(path, body, token){
 }
 function fmtDate(ms){ try { return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); } catch(e){ return ""; } }
 function naira(n){ return "₦" + Number(n).toLocaleString("en-NG"); }
+function payOff(){ return !!(priceInfo && priceInfo.payments === false); }
 function planPrice(plan){ return priceInfo && priceInfo.prices ? priceInfo.prices[plan] : null; }
 function priceText(plan){ var n = planPrice(plan); return n ? naira(n) : "…"; }
 function passName(p){ return p.plan === "course" ? p.course : "All courses (semester)"; }
@@ -645,7 +649,8 @@ var PAY_ERR = {
   bad_email: "That email does not look right. Check it and try again.",
   bad_course: "Type a course code like COS201.",
   bad_plan: "Choose one course or the whole semester.",
-  unknown_reference: "We could not find that payment."
+  unknown_reference: "We could not find that payment.",
+  payments_off: "Payments open soon. Your free test on each course still works."
 };
 function courseOptions(){
   var codes = Object.keys(PACKS || {}).filter(function(c){ return CODE_OK.test(c); }).sort();
@@ -703,6 +708,7 @@ function premiumHTML(){
     '<span class="pm-li">' + PI.check + ' Every course on Study Desk</span><span class="pm-li">' + PI.check + ' Same price as 12 courses</span></span></label>';
   h += '</fieldset>';
   h += '<div class="card pm-pay"><h2 class="h-sm">Pay securely</h2>';
+  h += '<p class="notice small-t" id="payOffNote"' + (payOff() ? '' : ' hidden') + '>Payments open soon. We are finishing setup with Monnify. Your first test on each course is free now.</p>';
   h += '<div id="acctBox" class="acct" hidden></div>';
   h += '<label class="f" id="courseBox"><span>Course code</span><input type="text" id="payCourse" list="payCourses" autocapitalize="characters" maxlength="6" placeholder="e.g. COS201"><datalist id="payCourses">' + courseOptions() + '</datalist></label>';
   h += '<div class="pm-grid2"><label class="f"><span>Your email</span><input type="email" id="payEmail" autocomplete="email" required placeholder="you@example.com"></label>';
@@ -737,6 +743,9 @@ function itemFor(plan, code){ return [{ item_id: plan === "course" ? "course-" +
 function syncPlan(){
   var plan = selPlan(), cb = $("#courseBox"), btn = $("#payBtn");
   if (cb) cb.hidden = plan !== "course";
+  var off = payOff(), note = $("#payOffNote");
+  if (note) note.hidden = !off;
+  if (btn && off){ btn.disabled = true; btn.textContent = "Payments open soon"; return; }
   if (btn && !btn.disabled) btn.textContent = "Pay " + priceText(plan) + " with Monnify";
 }
 function bindBuyLinks(){ $all("[data-buy]").forEach(function(a){ a.onclick = function(e){ e.preventDefault(); unlockCourse(a.getAttribute("data-buy")); }; }); }
@@ -783,6 +792,7 @@ function bindPremium(){
   var pf = $("#payForm");
   if (pf) pf.onsubmit = function(e){
     e.preventDefault();
+    if (payOff()){ toast(PAY_ERR.payments_off, 4000); return; }
     if (fbOn && (!window.SDFB || !window.SDFB.user)){ signInFlow().then(function(){ pf.requestSubmit ? pf.requestSubmit() : pf.onsubmit({ preventDefault: function(){} }); }, function(x){ showGate(x, "", null); }); return; }
     var su = window.SDFB && window.SDFB.user;
     var email = su && su.email ? su.email : $("#payEmail").value.trim(), btn = $("#payBtn"), plan = selPlan();
@@ -1485,14 +1495,14 @@ function lockedPracticeHTML(c){
     ? '<p class="muted">Your first ' + esc(c.code) + ' test is free: 25 questions, open for 3 hours. After that, unlock all ' + n + ' questions for ' + naira(planPrice("course") || 500) + '.</p>'
     : '<p class="muted">Sign in with Google to practise. Your <b>first test on each course is free</b>. What you buy stays on your Google account.</p>';
   h += '<div class="row"><button class="btn primary" id="qLoad" type="button">' + (u ? "Load my questions" : GLOGO + " <span>Sign in with Google</span>") + '</button>' +
-    '<a class="btn" href="#/premium" data-buy="' + esc(c.code) + '">Unlock all for ' + naira(planPrice("course") || 500) + '</a></div></div>';
+    '<a class="btn" href="#/premium" data-buy="' + esc(c.code) + '">' + (payOff() ? 'Full bank ' + naira(planPrice("course") || 500) + ' · payments open soon' : 'Unlock all for ' + naira(planPrice("course") || 500)) + '</a></div></div>';
   return h;
 }
 function practiceHTML(c){
   if (!qReady(c)) return lockedPracticeHTML(c);
   var n = c.mcq.length + c.fib.length, pq = pqCount(c), nb = bankKeys(c.code).length, wm = weakMods(c.code), nw = wm.length ? weakCount(c, wm) : 0;
   var h = '<div class="grid g-2"><div class="card"><h2>Start a practice test</h2><p class="muted small-t">' + plural(c.mcq.length, "multiple-choice", "multiple-choice") + ' and ' + c.fib.length + ' fill-in-the-gap questions' + (pq ? ', including <b>' + pq + ' real past questions</b>' : "") + '.</p>';
-  if (c.qmode === "free") h += '<p class="notice small-t">Free test: ' + n + ' of ' + c.qtotal + ' questions, open until ' + esc(new Date(c.freeEnds).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) + '. <a href="#/premium" data-buy="' + esc(c.code) + '">Unlock all ' + c.qtotal + '</a></p>';
+  if (c.qmode === "free") h += '<p class="notice small-t">Free test: ' + n + ' of ' + c.qtotal + ' questions, open until ' + esc(new Date(c.freeEnds).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) + '. <a href="#/premium" data-buy="' + esc(c.code) + '">' + (payOff() ? 'Full ' + c.qtotal + ' soon' : 'Unlock all ' + c.qtotal) + '</a></p>';
   h += modeHTML("pMode");
   h += '<div class="grid g-form">';
   h += '<label class="f">Questions<select id="pCount"><option value="10">10</option><option value="20">20</option>' + (n >= 50 ? '<option value="50" selected>50</option>' : "") + (n >= 100 ? '<option value="100">100</option>' : "") + '<option value="0"' + (n >= 50 ? "" : " selected") + '>All (' + n + ')</option></select></label>';
