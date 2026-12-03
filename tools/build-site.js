@@ -1,27 +1,37 @@
 /* Build step for Study Desk.
    node tools/build-site.js
-   - Reads the raw course sources (js/data.js, js/packs, js/guides, past questions, explanations,
-     summaries, official notes) and writes one lazy file per course: js/c/CODE.js
+   - Question sources are PRIVATE and live outside this public repo, in ../../site-private-src
+     (js/data.js, js/packs, js/past-questions.js, js/explain.js, qb-p/PRE.json). Override with env STUDY_PRIVATE.
+   - Writes one lazy file per course, js/c/CODE.js (notes, cards, guide; NO questions).
+   - Writes qb/n/PRE.json (titles + topics only) for generated banks.
+   - Writes the paid question bank to ../../qbank-private/PRE.json(.gz): { CODE: { mcq, fib } }.
+     The server (/qb/bank) serves it; it must never be copied into this repo.
    - Writes js/core.js = small course manifest + src/app.js, minified with terser when available.
    - Cleans the course titles in js/library.js (safe to run again: the result does not change). */
 "use strict";
-var fs = require("fs"), path = require("path"), vm = require("vm"), cp = require("child_process");
+var fs = require("fs"), path = require("path"), vm = require("vm"), cp = require("child_process"), zlib = require("zlib");
 var ROOT = path.join(__dirname, "..");
+var PRIV = process.env.STUDY_PRIVATE || path.join(ROOT, "..", "site-private-src");
+var BANK_OUT = process.env.STUDY_BANK_OUT || path.join(ROOT, "..", "qbank-private");
 function p(f){ return path.join(ROOT, f); }
 function read(f){ return fs.readFileSync(p(f), "utf8"); }
+function readPriv(f){ return fs.readFileSync(path.join(PRIV, f), "utf8"); }
+if (!fs.existsSync(path.join(PRIV, "js", "data.js"))) { console.error("Private sources not found in " + PRIV); process.exit(1); }
 
 /* ---------- 1. load every raw course source into one sandbox ---------- */
 var box = { console: console };
 box.window = box;
 vm.createContext(box);
 function run(f){ vm.runInContext(read(f), box, { filename: f }); }
-run("js/data.js");
-["js/past-questions.js", "js/explain.js", "js/summaries.js", "js/official.js"].forEach(run);
+function runPriv(f){ vm.runInContext(readPriv(f), box, { filename: f }); }
+runPriv("js/data.js");
+["js/past-questions.js", "js/explain.js"].forEach(runPriv);
+["js/summaries.js", "js/official.js"].forEach(run);
 fs.readdirSync(p("js/guides")).sort().forEach(function(f){ run("js/guides/" + f); });
 // CIT191 copies IFT191, so IFT191 must load first.
-var packs = fs.readdirSync(p("js/packs")).sort();
+var packs = fs.readdirSync(path.join(PRIV, "js/packs")).sort();
 packs.sort(function(a, b){ return (a === "CIT191.js") - (b === "CIT191.js"); });
-packs.forEach(function(f){ run("js/packs/" + f); });
+packs.forEach(function(f){ runPriv("js/packs/" + f); });
 
 var COURSES = box.COURSES, PQ = box.PQ || {}, EXP = box.EXPLAIN || {}, GUIDES = box.GUIDES || {},
     SUMMARY = box.SUMMARY || {}, OFFICIAL = box.OFFICIAL || {};
@@ -46,14 +56,49 @@ var outDir = p("js/c");
 if (!fs.existsSync(outDir)) fs.mkdirSync(outDir);
 fs.readdirSync(outDir).forEach(function(f){ fs.unlinkSync(path.join(outDir, f)); });
 var MANIFEST = {};
+var prefixOf = function(code){ return (/^[A-Z]+/.exec(code) || [code])[0]; };
+var BANK = {};   // PRE -> { CODE: { mcq, fib } }   (private)
+var NAMES = {};  // PRE -> { CODE: { code, title, modules } }   (public)
+// Generated banks first; hand-written courses below replace them.
+var qbDir = path.join(PRIV, "qb-p");
+fs.readdirSync(qbDir).filter(function(f){ return /\.json$/.test(f); }).forEach(function(f){
+  var pk = JSON.parse(fs.readFileSync(path.join(qbDir, f), "utf8"));
+  Object.keys(pk).forEach(function(code){
+    var b = pk[code], pre = prefixOf(code);
+    (BANK[pre] = BANK[pre] || {})[code] = { mcq: b.mcq || [], fib: b.fib || [] };
+    (NAMES[pre] = NAMES[pre] || {})[code] = { code: code, title: b.title || code, modules: b.modules || [] };
+  });
+});
 COURSES.forEach(function(c){
-  var pack = { course: c };
+  var pre = prefixOf(c.code);
+  (BANK[pre] = BANK[pre] || {})[c.code] = { mcq: c.mcq, fib: c.fib };
+  // [title, units, has study guide, number of questions, category, cards]
+  MANIFEST[c.code] = [c.title, c.units, GUIDES[c.code] ? 1 : 0, c.mcq.length + c.fib.length, c.cat || "C", (c.cards || []).length];
+  var pub = {}; Object.keys(c).forEach(function(k){ pub[k] = c[k]; });
+  pub.mcq = []; pub.fib = [];
+  var pack = { course: pub };
   if (GUIDES[c.code]) pack.guide = GUIDES[c.code];
   if (SUMMARY[c.code]) pack.summary = SUMMARY[c.code];
   if (OFFICIAL[c.code]) pack.official = OFFICIAL[c.code];
   fs.writeFileSync(path.join(outDir, c.code + ".js"), "window.STUDY_PACK(" + JSON.stringify(pack) + ");\n");
-  // [title, units, has study guide, number of questions, category]
-  MANIFEST[c.code] = [c.title, c.units, GUIDES[c.code] ? 1 : 0, c.mcq.length + c.fib.length, c.cat || "C", (c.cards || []).length];
+});
+// Public names, private bank.
+var nDir = p("qb/n");
+if (!fs.existsSync(nDir)) fs.mkdirSync(nDir, { recursive: true });
+fs.readdirSync(nDir).forEach(function(f){ fs.unlinkSync(path.join(nDir, f)); });
+Object.keys(NAMES).forEach(function(pre){ fs.writeFileSync(path.join(nDir, pre + ".json"), JSON.stringify(NAMES[pre])); });
+if (!fs.existsSync(BANK_OUT)) fs.mkdirSync(BANK_OUT, { recursive: true });
+fs.readdirSync(BANK_OUT).forEach(function(f){ fs.unlinkSync(path.join(BANK_OUT, f)); });
+var bankQ = 0;
+Object.keys(BANK).forEach(function(pre){
+  var s = JSON.stringify(BANK[pre]);
+  Object.keys(BANK[pre]).forEach(function(k){ bankQ += BANK[pre][k].mcq.length + BANK[pre][k].fib.length; });
+  fs.writeFileSync(path.join(BANK_OUT, pre + ".json.gz"), zlib.gzipSync(s, { level: 9 }));
+});
+// Leak guard: no question text may be left in public course files.
+fs.readdirSync(outDir).forEach(function(f){
+  var s = fs.readFileSync(path.join(outDir, f), "utf8");
+  if (!/"mcq":\[\],"fib":\[\]/.test(s)) throw new Error("questions leaked into js/c/" + f);
 });
 
 /* ---------- 3. library titles ---------- */
@@ -158,5 +203,6 @@ try {
   minified = true;
 } catch (e) { console.warn("terser not available, core.js left unminified"); }
 
+console.log("bank:", bankQ, "questions in", Object.keys(BANK).length, "private files ->", BANK_OUT);
 console.log("packs:", COURSES.length, "| library titles changed:", changed, "filled:", filled,
   "| core.js:", fs.statSync(p("js/core.js")).size, "bytes", minified ? "(minified)" : "");
