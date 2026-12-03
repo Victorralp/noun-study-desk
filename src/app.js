@@ -317,6 +317,8 @@ function hashFor(v){
   if (v.name === "mix") return "#/cards";
   if (v.name === "library") return "#/library" + (v.q ? "/" + encodeURIComponent(v.q) : "");
   if (v.name === "read") return "#/read/" + v.code + (v.file ? "/" + v.file : "");
+  if (v.name === "premium") return "#/premium";
+  if (v.name === "paid") return "#/paid/" + (v.ref || "");
   if (v.name === "notfound") return v.h || "#/";
   return "#/";
 }
@@ -330,6 +332,8 @@ function viewFromHash(h){
   }
   if (p[0] === "library") return { name: "library", q: p[1] ? decode(p[1]) : "" };
   if (p[0] === "cards") return { name: "mix" };
+  if (p[0] === "premium") return { name: "premium" };
+  if (p[0] === "paid") return { name: "paid", ref: /^NSD-[A-Z0-9-]{6,60}$/.test(code) ? code : "" };
   if (p[0] === "read" && /^[A-Z]{2,4}\d{3}[A-Z]?$/.test(code)) return { name: "read", code: code, file: +p[2] || 0 };
   // Pages that only make sense mid-test, or no longer exist, reset the address to home.
   if (p[0] === "exam") return X && !X.done ? { name: "exam" } : { name: "notfound", why: "exam", h: "#/" };
@@ -414,11 +418,13 @@ function modal(title, body, buttons){
 }
 
 /* ---------- render ---------- */
-var TITLES = { mix: "Due flashcards", home: "Home", exam: "Practice test", result: "Your result", library: "All courses", notfound: "Page not found" };
+var TITLES = { mix: "Due flashcards", home: "Home", exam: "Practice test", result: "Your result", library: "All courses", premium: "Premium", paid: "Payment", notfound: "Page not found" };
 function render(push){
   syncHash(push);
   var t = view.name === "course" ? view.code + " · " + PACKS[view.code][0] : view.name === "read" ? view.code + " · Course material" : TITLES[view.name];
   document.title = t + " · Study Desk (unofficial)";
+  // Page path only: never the hash's extra parts (payment references stay out of Analytics).
+  if (render.lastV !== view){ render.lastV = view; track("page_view", { page_title: t, page_path: "/" + view.name + (view.code ? "/" + view.code : ""), page_location: location.origin + location.pathname + "#/" + view.name + (view.code ? "/" + view.code : "") }); }
   document.body.classList.toggle("exam-mode", view.name === "exam");
   if (view.name !== "exam") calcShow(false);
   var here = view.name === "library" || view.name === "read" ? "library" : view.name === "home" ? "home" : "";
@@ -449,8 +455,188 @@ function render(push){
   else if (view.name === "result") app.innerHTML = resultHTML();
   else if (view.name === "library") app.innerHTML = libraryHTML();
   else if (view.name === "read") app.innerHTML = readHTML();
+  else if (view.name === "premium" || view.name === "paid") app.innerHTML = premiumHTML();
   else app.innerHTML = notFoundHTML();
   bind();
+  if (view.name === "premium" || view.name === "paid") bindPremium();
+}
+
+/* ===== PREMIUM (Monnify checkout via the paywall Worker; secret keys live only on the Worker) ===== */
+// Empty PAY_API hides every premium entry point. Set the deployed Worker URL here when it is live.
+var PAY_API = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? "http://localhost:8787" : "";
+// Optional Firebase (Google sign-in + Analytics). Paste the web app config from the Firebase console
+// (Project settings > Your apps). It is public by design. Empty apiKey = sign-in and Analytics stay off.
+var FIREBASE_CONFIG = { apiKey: "AIzaSyDzZPncgSpsPrdRhQ7a9redCCfwsiIMp_A", authDomain: "studybuddy-b0a27.firebaseapp.com", projectId: "studybuddy-b0a27", appId: "1:1067940767706:web:ec8531a5158e93517102e3", measurementId: "G-48Q3NWKDBZ" }; // public web key (not secret)
+var fbOn = !!FIREBASE_CONFIG.apiKey;
+window.SDFB_QUEUE = [];
+function track(name, params){
+  if (!fbOn || !FIREBASE_CONFIG.measurementId) return;
+  if (window.SDFB) window.SDFB.log(name, params); else if (window.SDFB_QUEUE.length < 50) window.SDFB_QUEUE.push([name, params]);
+}
+function loadFirebase(){
+  if (!fbOn || loadFirebase.done) return;
+  loadFirebase.done = true;
+  window.SD_FIREBASE_CONFIG = FIREBASE_CONFIG;
+  window.addEventListener("sdfb-ready", function(){ window.SDFB.onChange(function(){ if (view.name === "premium") updateAcct(); }); });
+  var s = document.createElement("script"); s.type = "module"; s.src = "js/fb.js";
+  document.head.appendChild(s);
+}
+// Sign-in only shows when both the site and the Worker have Firebase set up.
+function acctOn(){ return fbOn && !!window.SDFB && !!(priceInfo && priceInfo.accounts); }
+function withLogin(body){
+  if (!acctOn() || !window.SDFB.user) return Promise.resolve(body);
+  return window.SDFB.idToken().then(function(t){ if (t) body.idToken = t; return body; }, function(){ return body; });
+}
+function updateAcct(){
+  var box = $("#acctBox");
+  if (!box) return;
+  if (!acctOn()){ box.hidden = true; return; }
+  var u = window.SDFB.user;
+  box.hidden = false;
+  box.innerHTML = u
+    ? '<p class="small-t">Signed in as <b>' + esc(u.email) + '</b>. Premium you buy now follows this Google account to your other phone. <button class="btn small" id="gOut" type="button">Sign out</button></p>'
+    : '<p class="muted small-t">Optional: sign in with Google first. Then Premium follows your account to another phone, with no reference to type.</p><button class="btn" id="gBtn" type="button">Sign in with Google</button>';
+  var em = $("#payEmail");
+  if (u && em && !em.value) em.value = u.email;
+  var gb = $("#gBtn");
+  if (gb) gb.onclick = function(){
+    gb.disabled = true;
+    window.SDFB.signIn().then(function(){ track("login", { method: "Google" }); }, function(e){
+      gb.disabled = false;
+      var c = (e && e.code) || "";
+      if (/popup-closed|cancelled-popup/.test(c)) return;
+      toast(/popup-blocked/.test(c) ? "Your browser blocked the sign-in window. Allow pop-ups for this site and try again." : "Could not sign in. Check your connection and try again.", 4500);
+    });
+  };
+  var gout = $("#gOut");
+  if (gout) gout.onclick = function(){ accountRestore.uid = ""; window.SDFB.signOut(); };
+  if (u && !getPass()) accountRestore();
+}
+// Signed in on a phone with no pass yet: ask the Worker if this account already owns one.
+function accountRestore(){
+  var u = window.SDFB.user;
+  if (!u || accountRestore.uid === u.uid) return;
+  accountRestore.uid = u.uid;
+  window.SDFB.idToken().then(function(t){ return payApi("/pass/account", { idToken: t, deviceId: deviceId() }); }).then(function(d){
+    if (d._status === 200 && d.token) handlePassReply(d, null, d.ref);
+    else if (d.error === "device_limit") toast(PAY_ERR.device_limit, 5000);
+  }, function(){});
+}
+var PREMIUM_PERKS = ["Extra timed mock exams", "Worked explanations for hard questions", "Works on up to 2 phones"];
+var PASS_KEY = "study-desk-pass", PAYREF_KEY = "study-desk-payref", priceInfo = null, verifyTimer = null;
+function deviceId(){
+  try {
+    var d = localStorage.getItem("study-desk-device");
+    if (!d){ d = "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); localStorage.setItem("study-desk-device", d); }
+    return d;
+  } catch(e){ return deviceId.tmp || (deviceId.tmp = "t" + Math.random().toString(36).slice(2, 14)); }
+}
+function getPass(){ try { var p = JSON.parse(localStorage.getItem(PASS_KEY) || "null"); return p && p.token && p.expires > Date.now() ? p : null; } catch(e){ return null; } }
+function setPass(p){ try { localStorage.setItem(PASS_KEY, JSON.stringify(p)); } catch(e){} }
+function payApi(path, body, token){
+  var o = { method: body ? "POST" : "GET", headers: {} };
+  if (body){ o.headers["content-type"] = "application/json"; o.body = JSON.stringify(body); }
+  if (token) o.headers.authorization = "Bearer " + token;
+  return fetch(PAY_API + path, o).then(function(r){
+    return r.json().catch(function(){ return {}; }).then(function(d){ d._status = r.status; return d; });
+  });
+}
+function fmtDate(ms){ try { return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); } catch(e){ return ""; } }
+function naira(n){ return "₦" + Number(n).toLocaleString("en-NG"); }
+function passFrom(d, ref){ setPass({ token: d.token, expires: d.expires, email: d.email, ref: ref || "" }); try { localStorage.removeItem(PAYREF_KEY); } catch(e){} }
+var PAY_ERR = {
+  device_limit: "This Premium pass is already used on 2 phones. Use one of those phones, or contact us.",
+  not_found: "We could not find a payment with that email and reference. Check both and try again.",
+  bad_input: "Type the email you paid with and the reference that starts with NSD-.",
+  bad_email: "That email does not look right. Check it and try again.",
+  unknown_reference: "We could not find that payment."
+};
+function premiumHTML(){
+  if (!PAY_API) return '<div class="card nf"><h1>Premium is coming soon</h1><p class="muted">Practice tests stay free for everyone.</p><a class="btn primary" href="#/">Go back home</a></div>';
+  if (view.name === "paid"){
+    var ref = view.ref || "";
+    return '<div class="card"><h1>Checking your payment</h1><p id="payMsg" aria-live="polite">Please wait. This can take up to a minute…</p>' +
+      (ref ? '<p class="muted">Your payment reference: <b class="mono" id="payRef">' + esc(ref) + '</b><br>Write it down. You need it to use Premium on another phone.</p>' : '') +
+      '<div class="row"><button class="btn" id="payRetry" hidden>Check again</button><a class="btn" href="#/premium">Back to Premium</a></div></div>';
+  }
+  var p = getPass(), h = '<div class="card"><h1>Study Desk Premium</h1>';
+  if (p){
+    h += '<p><b>Premium is active</b> on this phone until <b>' + esc(fmtDate(p.expires)) + '</b>.</p><p class="muted">Paid with ' + esc(p.email || "") + '.</p>';
+    if (p.ref) h += '<p>Your payment reference: <b class="mono">' + esc(p.ref) + '</b><br><span class="muted">Write it down or screenshot it. With your email, it turns on Premium on a second phone.</span></p>';
+    h += '<a class="btn primary" href="#/">Start studying</a></div>';
+    return h;
+  }
+  h += '<p class="muted">Practice tests stay free. Premium adds:</p><ul>' + PREMIUM_PERKS.map(function(x){ return '<li>' + esc(x) + '</li>'; }).join("") + '</ul>';
+  h += '<div id="acctBox" class="acct" hidden></div>';
+  h += '<p id="priceLine"><b>' + (priceInfo ? esc(naira(priceInfo.price)) + ' for ' + esc(priceInfo.days) + ' days' : 'Loading price…') + '</b>. One payment. No subscription.</p>';
+  h += '<form id="payForm" novalidate><label class="f"><span>Your email</span><input type="email" id="payEmail" autocomplete="email" required placeholder="you@example.com"></label>';
+  h += '<label class="f"><span>Your name (optional)</span><input type="text" id="payName" autocomplete="name" maxlength="80"></label>';
+  h += '<p class="muted small-t">You pay on Monnify\'s secure page (bank transfer, card or USSD). We keep only your email and payment reference, so you can restore Premium later.</p>';
+  h += '<button class="btn primary" id="payBtn" type="submit">Pay with Monnify</button></form></div>';
+  h += '<details class="card small"><summary aria-expanded="false"><h2 class="h-sm">Already paid? Restore Premium</h2></summary>';
+  h += '<form id="restoreForm" novalidate><label class="f"><span>Email you paid with</span><input type="email" id="rsEmail" autocomplete="email" required></label>';
+  h += '<label class="f"><span>Payment reference (starts with NSD-)</span><input type="text" id="rsRef" autocapitalize="characters" required placeholder="NSD-…"></label>';
+  h += '<button class="btn" id="rsBtn" type="submit">Restore</button></form></details>';
+  return h;
+}
+function handlePassReply(d, msgEl, ref){
+  if (d._status === 200 && d.token){ passFrom(d, ref); toast("Premium is active"); go({ name: "premium" }); return true; }
+  if (d._status === 202){ if (msgEl) msgEl.textContent = "Payment not confirmed yet. If you paid, wait a minute and check again."; return false; }
+  var m = PAY_ERR[d.error] || "Something went wrong. Check your connection and try again.";
+  if (msgEl) msgEl.textContent = m; else toast(m, 4000);
+  return false;
+}
+function bindPremium(){
+  clearTimeout(verifyTimer);
+  if (!PAY_API) return;
+  if (view.name === "paid"){
+    var ref = view.ref, saved = null;
+    try { saved = JSON.parse(localStorage.getItem(PAYREF_KEY) || "null"); } catch(e){}
+    if (!ref && saved && saved.ref){ go({ name: "paid", ref: saved.ref }); return; }
+    var msg = $("#payMsg"), retry = $("#payRetry"), tries = 0, v = view;
+    if (!ref){ msg.textContent = "No payment reference found. If you paid, use Restore on the Premium page."; return; }
+    var check = function(){
+      tries++;
+      payApi("/pay/verify", { paymentReference: ref, deviceId: deviceId() }).then(function(d){
+        if (view !== v) return;
+        if (d._status === 200 && d.token) track("purchase", { currency: "NGN", value: priceInfo ? priceInfo.price : 1500, items: [{ item_id: "premium", item_name: "Study Desk Premium" }] });
+        if (handlePassReply(d, msg, ref)) return;
+        if (d._status === 202 && tries < 8){ msg.textContent = "Waiting for Monnify to confirm your payment…"; verifyTimer = setTimeout(check, 4000); }
+        else retry.hidden = false;
+      }, function(){ if (view === v){ msg.textContent = "Could not reach the server. Check your connection."; retry.hidden = false; } });
+    };
+    retry.onclick = function(){ retry.hidden = true; tries = 0; check(); };
+    check();
+    return;
+  }
+  if (!priceInfo) payApi("/").then(function(d){
+    if (d && d.price){ priceInfo = d; var el = $("#priceLine b"); if (el) el.textContent = naira(d.price) + " for " + d.days + " days"; updateAcct(); }
+  }, function(){});
+  else updateAcct();
+  if (!getPass()) track("view_item", { currency: "NGN", value: priceInfo ? priceInfo.price : 1500, items: [{ item_id: "premium", item_name: "Study Desk Premium" }] });
+  var pf = $("#payForm");
+  if (pf) pf.onsubmit = function(e){
+    e.preventDefault();
+    var email = $("#payEmail").value.trim(), btn = $("#payBtn");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)){ toast(PAY_ERR.bad_email, 3500); $("#payEmail").focus(); return; }
+    btn.disabled = true; btn.textContent = "Opening Monnify…";
+    withLogin({ email: email, name: $("#payName").value.trim() }).then(function(body){ return payApi("/pay/init", body); }).then(function(d){
+      if (d.checkoutUrl && d.paymentReference){
+        track("begin_checkout", { currency: "NGN", value: priceInfo ? priceInfo.price : 1500, items: [{ item_id: "premium", item_name: "Study Desk Premium" }] });
+        try { localStorage.setItem(PAYREF_KEY, JSON.stringify({ ref: d.paymentReference, email: email, at: Date.now() })); } catch(e){}
+        location.href = d.checkoutUrl;
+      } else { btn.disabled = false; btn.textContent = "Pay with Monnify"; toast(PAY_ERR[d.error] || "Could not start payment. Try again.", 4000); }
+    }, function(){ btn.disabled = false; btn.textContent = "Pay with Monnify"; toast("Could not reach the server. Check your connection.", 4000); });
+  };
+  var rf = $("#restoreForm");
+  if (rf) rf.onsubmit = function(e){
+    e.preventDefault();
+    var btn = $("#rsBtn"), rsRef = $("#rsRef").value.trim().toUpperCase(); btn.disabled = true;
+    withLogin({ email: $("#rsEmail").value.trim(), paymentReference: rsRef, deviceId: deviceId() }).then(function(body){ return payApi("/pass/restore", body); }).then(function(d){
+      btn.disabled = false; handlePassReply(d, null, rsRef);
+      if (d._status === 202) toast("Payment not confirmed yet. Try again in a minute.", 4000);
+    }, function(){ btn.disabled = false; toast("Could not reach the server. Check your connection.", 4000); });
+  };
 }
 
 /* ===== NOT FOUND (unknown links, old timetable link, a test that already ended) ===== */
@@ -622,11 +808,13 @@ function homeHTML(){
   h += '<section id="mineSec">' + mineHTML() + '</section>';
   if (S.attempts.length) h += '<section><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
   h += '<section><details class="card small faq"><summary aria-expanded="false"><h2>Questions people ask</h2></summary>';
-  h += '<p class="muted"><b>Do I need to log in?</b> No. Nothing you type leaves your phone. Your scores are kept on this phone only.</p>';
+  h += '<p class="muted"><b>Do I need to log in?</b> No. Your answers and scores are kept on this phone only.' + (PAY_API ? ' The only exception is Premium: if you buy it, we keep your email and payment reference.' + (fbOn ? ' Signing in with Google is optional and only used so Premium works on your other phone.' : '') : ' Nothing you type leaves your phone.') + '</p>';
+  if (fbOn && FIREBASE_CONFIG.measurementId) h += '<p class="muted"><b>Do you track me?</b> We count visits and which pages are used with Google Analytics, so we know what to improve. No ads, and no ad tracking. Your answers and scores are never sent.</p>';
   h += '<p class="muted"><b>What is the difference between the two modes?</b> Real exam mode is timed and shows your score and answers at the end, like the real exam. Study mode shows the right answer after each question so you learn as you go.</p>';
   h += '<p class="muted"><b>Where do the questions come from?</b> From the course material for each course, plus real past questions where we have them. Always check with your own course material.</p>';
   h += '<p class="muted"><b>Can I use it without data?</b> After your first visit, pages you opened also work offline.</p>';
   h += '<p class="muted" style="margin-bottom:0"><b>Is this NOUN\'s website?</b> No. It is a free, unofficial study site made by students.</p></details></section>';
+  if (PAY_API) h += '<section><div class="card premium-cta"><h2 class="h-sm">Study Desk Premium</h2><p class="muted">Extra practice for students who want more. Practice tests stay free.</p><a class="btn primary" href="#/premium">See Premium</a></div></section>';
   h += '<section><div class="card share-site"><h2 class="h-sm">Know someone writing NOUN exams?</h2><p class="muted">Send them the site. It is free for everyone.</p>' + waBtn("Free practice tests for every NOUN course. Type your course code and start: " + SITE_URL, "Share on WhatsApp") + '</div></section>';
   return h;
 }
@@ -1539,4 +1727,5 @@ if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)){
 view = viewFromHash();
 render();
 offerResume();
+setTimeout(loadFirebase, view.name === "premium" ? 0 : 1500);
 })();

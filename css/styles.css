@@ -1,13 +1,13 @@
-/* NOUN Study Desk design system v2 (ink + indigo on warm paper).
+/* NOUN Study Desk design system v2 (aubergine + champagne on warm paper).
    Order: tokens, base, layout, components, views, small screens.
    Rules: colour only through tokens; every tap target is at least --tap high;
    form text is 16px so phones do not zoom in on focus. */
 :root{
-  --bg:#f6f5f1; --surface:#ffffff; --surface-2:#efede6; --ink:#1a1a1f; --muted:#5f5e6b; --line:#dfdcd3;
-  --accent:#3d3fd6; --accent-ink:#ffffff; --accent-soft:#e7e8fc; --mark:#fdecc2; --mark-ink:#5c4200;
+  --bg:#f8f5f2; --surface:#ffffff; --surface-2:#f1ebe6; --ink:#1f1426; --muted:#6c6170; --line:#e6dcd6;
+  --accent:#4a1f5c; --accent-ink:#f8f5f2; --accent-soft:#efe4f2; --mark:#efe0c2; --mark-ink:#6a4b16;
   --good:#18794a; --bad:#bb2d1b; --bad-soft:#fde9e5; --warn:#8f4c06;
-  --shadow:0 1px 2px rgba(26,26,31,.05),0 6px 20px rgba(26,26,31,.05);
-  --shadow-lg:0 12px 40px rgba(26,26,31,.18);
+  --shadow:0 1px 2px rgba(31,20,38,.05),0 6px 20px rgba(74,31,92,.06);
+  --shadow-lg:0 12px 40px rgba(31,20,38,.2);
   --font:"Plus Jakarta Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
   --r-sm:8px; --r:12px; --r-lg:16px; --radius:var(--r-lg);
@@ -16,15 +16,15 @@
 }
 @media (prefers-color-scheme: dark){
   :root:not([data-theme="light"]){
-    --bg:#111114; --surface:#1a1a1f; --surface-2:#24242b; --ink:#ececf1; --muted:#a1a1af; --line:#2f2f38;
-    --accent:#a3a5ff; --accent-ink:#0e0e2e; --accent-soft:#26274d; --mark:#3d3316; --mark-ink:#f6dc8a;
+    --bg:#130e17; --surface:#1c1522; --surface-2:#271e2e; --ink:#f2ecf4; --muted:#a597ab; --line:#352a3d;
+    --accent:#e6cf9e; --accent-ink:#2a1d05; --accent-soft:#3a2d1c; --mark:#3d2f16; --mark-ink:#f0d9a6;
     --good:#5fd08e; --bad:#ff8474; --bad-soft:#3b1e1a; --warn:#f2b062;
     --shadow:0 1px 2px rgba(0,0,0,.35); --shadow-lg:0 12px 40px rgba(0,0,0,.6); color-scheme:dark;
   }
 }
 :root[data-theme="dark"]{
-  --bg:#111114; --surface:#1a1a1f; --surface-2:#24242b; --ink:#ececf1; --muted:#a1a1af; --line:#2f2f38;
-  --accent:#a3a5ff; --accent-ink:#0e0e2e; --accent-soft:#26274d; --mark:#3d3316; --mark-ink:#f6dc8a;
+  --bg:#130e17; --surface:#1c1522; --surface-2:#271e2e; --ink:#f2ecf4; --muted:#a597ab; --line:#352a3d;
+  --accent:#e6cf9e; --accent-ink:#2a1d05; --accent-soft:#3a2d1c; --mark:#3d2f16; --mark-ink:#f0d9a6;
   --good:#5fd08e; --bad:#ff8474; --bad-soft:#3b1e1a; --warn:#f2b062;
   --shadow:0 1px 2px rgba(0,0,0,.35); --shadow-lg:0 12px 40px rgba(0,0,0,.6); color-scheme:dark;
 }
@@ -480,3 +480,4 @@ body.exam-mode #installBtn{display:none!important}
 .cc-fc{margin-top:8px}
 .cc-fc a{color:inherit}
 .bar.fc-bar i{background:var(--good)}
+.acct{margin:12px 0;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r)}.acct p{margin:0 0 8px}.acct p:last-child{margin:0}
