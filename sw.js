@@ -1,5 +1,5 @@
 // Offline support: cache the site's own files, refresh them in the background.
-var CACHE = "study-desk-v53";
+var CACHE = "study-desk-v54";
 var FILES = ["./", "index.html", "css/styles.css", "js/core.js", "js/library.js", "icons/icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", function(e){
@@ -14,6 +14,8 @@ self.addEventListener("fetch", function(e){
   var req = e.request;
   if (req.method !== "GET") return;
   var url = new URL(req.url);
+  // Payment and question API: always network, never cached.
+  if (/\/(api|pay|qb|exam)(\/|$)/.test(url.pathname)) return;
   var fonts = /fonts\.(googleapis|gstatic)\.com$/.test(url.hostname);
   if (url.origin !== location.origin && !fonts) return;
   e.respondWith(caches.open(CACHE).then(function(cache){

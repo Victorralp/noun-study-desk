@@ -45,6 +45,9 @@ Object.keys(PQ).forEach(function(k){
   q.fib.forEach(function(f){ c.fib.push([f[0], f[1], f[2], f[3], 1]); });
   (q.cards || []).forEach(function(x){ c.cards.push([x[0], x[1] + "  (past question)"]); });
 });
+// Flashcards whose answer is "All/None of the above" make no sense without the options.
+var BAD_CARD = /^(all|none) of the (options|above)/i;
+COURSES.forEach(function(c){ c.cards = (c.cards || []).filter(function(x){ return !BAD_CARD.test(String(x[1] || "").trim()); }); });
 // "Why" explanations baked in where a question has none.
 COURSES.forEach(function(c){
   c.mcq.forEach(function(m){ if (!m[4] && EXP[m[1]]) m[4] = EXP[m[1]]; });

@@ -12,7 +12,7 @@ window.STUDY_PACK = function(p){
 };
 // Courses every student takes: one-tap shortcuts on the home page.
 var COMMON = ["GST101", "GST102", "GST104", "GST105", "GST201", "GST202", "GST203", "GST204", "GST301", "GST302"];
-var SITE_URL = "https://victorralp.github.io/noun-study-desk/";
+var SITE_URL = location.origin + location.pathname.replace(/[^/]*$/, "");
 // New course codes whose material is only online under the older code that covers the same topics.
 var MATERIAL = {
   COS201: ["CIT215", "Introduction to Programming Language"],
@@ -117,6 +117,7 @@ function cardMods(c){
   return c._cm;
 }
 function saveMyCard(it){
+  if (it.hide) return false;
   var right = it.t === "mcq" ? it.opts[it.ans] : it.acc[0], list = (S.myCards[it.code] || []).slice();
   var c = BY[it.code];
   if (list.some(function(x){ return x[0] === it.q; }) || (c && (c.cards || []).some(function(x){ return x[0] === it.q; }))) return false;
@@ -313,14 +314,14 @@ function loadQuestions(c){
     if (!fb.user) throw gateErr("sign_in");
     return fb.idToken();
   }).then(function(t){
-    return payApi("/qb/bank", { code: code, idToken: t }).then(null, function(){ throw gateErr("offline"); });
+    return payApi("/qb/bank", { code: code, idToken: t, deviceId: deviceId(), takeover: !!c._take }).then(null, function(){ throw gateErr("offline"); });
   }).then(function(d){
     if (d._status === 200 && (d.mode === "full" || d.mode === "free")){
-      c.mcq = d.mcq || []; c.fib = d.fib || []; c.qmode = d.mode; c.freeEnds = d.freeEnds || 0; c.qtotal = d.total || c.mcq.length + c.fib.length;
+      c.mcq = d.mcq || []; c.fib = d.fib || []; c.qmode = d.mode; c.freeEnds = d.freeEnds || 0; c.qtotal = d.total || c.mcq.length + c.fib.length; c.graded = !!d.graded; c._take = false;
       return c;
     }
     c.mcq = []; c.fib = []; c.qmode = "";
-    throw gateErr(d._status === 402 ? "pay" : d._status === 401 ? "sign_in" : d._status === 404 ? "none" : "offline");
+    throw gateErr(d._status === 409 ? "in_use" : d._status === 402 ? "pay" : d._status === 401 ? "sign_in" : d._status === 404 ? "none" : "offline");
   }).then(function(x){ delete QLOAD[code]; return x; }, function(e){ delete QLOAD[code]; if (!e.gate) e.gate = "offline"; throw e; }));
 }
 // New account or new pass: forget loaded questions so the next test asks the server again.
@@ -330,13 +331,17 @@ function unlockCourse(code){ PREM_CODE = code || ""; go({ name: "premium" }); }
 function showGate(e, code, retry){
   var g = e && e.gate || "offline";
   if (g === "cancel") return;
+  if (g === "in_use") return modal("Used on another phone", "<p>Your account was used on another phone in the last few minutes. One phone at a time can take tests.</p><p class=\"muted small-t\">Continue here and the other phone will stop.</p>", [
+    { label: "Not now" },
+    { label: "Continue here", cls: "primary", fn: function(){ if (BY[code]) BY[code]._take = true; if (retry) retry(); } }
+  ]);
   if (g === "pay" && !priceInfo && PAY_API && !e._p){ e._p = 1; var again = function(){ showGate(e, code, retry); }; return payApi("/").then(function(d){ if (d && d.prices && !priceInfo) priceInfo = d; again(); }, again); }
   if (g === "sign_in") return modal("Sign in to practise", "<p>Sign in with Google to take practice tests. Your <b>first test on each course is free</b>.</p><p class=\"muted small-t\">Anything you buy is saved to your Google account, so it works on any phone you sign in on.</p>", [
     { label: "Not now" },
     { label: "Sign in with Google", cls: "primary", fn: function(){ signInFlow().then(function(){ if (retry) retry(); }, function(x){ showGate(x, code, retry); }); } }
   ]);
   if (g === "pay" && payOff()) return modal("Your free " + esc(code) + " test is used", "<p>Full " + esc(code) + " practice costs <b>" + naira(planPrice("course") || 500) + "</b>. <b>Payments open soon.</b> Check back in a few days.</p><p class=\"muted small-t\">Notes, flashcards, past question files and course material stay free.</p>", [{ label: "OK", cls: "primary" }]);
-  if (g === "pay") return modal("Your free " + esc(code) + " test is used", "<p>Unlock every " + esc(code) + " practice question for <b>" + naira(planPrice("course") || 500) + "</b> (180 days), or every course for " + naira(planPrice("semester") || 6000) + ".</p><p class=\"muted small-t\">Notes, flashcards, past question files and course material stay free.</p>", [
+  if (g === "pay") return modal("Your free " + esc(code) + " test is used", "<p>Unlock every " + esc(code) + " practice question for <b>" + naira(planPrice("course") || 500) + "</b> (" + planDaysOf("course") + " days), every course for " + naira(planPrice("semester") || 2500) + " (" + planDaysOf("semester") + " days), or a " + planDaysOf("sprint") + "-day exam sprint for " + naira(planPrice("sprint") || 1000) + ".</p><p class=\"muted small-t\">Notes, flashcards, past question files and course material stay free.</p>", [
     { label: "Not now" },
     { label: "Unlock " + esc(code), cls: "primary", fn: function(){ unlockCourse(code); } }
   ]);
@@ -463,7 +468,7 @@ function modal(title, body, buttons){
   function onKey(e){
     if (e.key === "Escape"){ e.preventDefault(); close(); }
     else if (e.key === "Tab"){
-      var bs = row.querySelectorAll("button"), at = Math.max(0, Array.prototype.indexOf.call(bs, document.activeElement));
+      var bs = $(".modal", root).querySelectorAll("input,textarea,select,button"), at = Math.max(0, Array.prototype.indexOf.call(bs, document.activeElement));
       e.preventDefault(); bs[(at + (e.shiftKey ? -1 : 1) + bs.length) % bs.length].focus();
     }
   }
@@ -531,6 +536,7 @@ function render(push){
   bindBuyLinks();
   if (view.name === "premium" || view.name === "paid") bindPremium();
   if (view.name === "account"){ loadFirebase(); bindAccount(); }
+  if (view.name === "info" && view.page === "contact"){ bindContact(); }
   updateHeadAcct();
 }
 
@@ -584,7 +590,7 @@ function updateAcct(){
     });
   };
   var gout = $("#gOut");
-  if (gout) gout.onclick = function(){ accountRestore.uid = ""; window.SDFB.signOut(); };
+  if (gout) gout.onclick = function(){ accountRestore.uid = ""; clearLocalPasses(); window.SDFB.signOut(); };
   if (u && !getPass()) accountRestore();
 }
 // Signed in on a phone with no pass yet: ask the Worker if this account already owns one.
@@ -623,7 +629,7 @@ function getPass(){ return getPasses().filter(function(p){ return p.plan !== "co
 function passFor(code){ return getPasses().filter(function(p){ return p.plan !== "course" || p.course === code; })[0] || null; }
 function addPass(d, ref){
   resetQuestions();
-  var p = { token: d.token, expires: d.expires, email: d.email, ref: ref || "", plan: d.plan === "course" ? "course" : "semester", course: d.course || "" };
+  var p = { token: d.token, expires: d.expires, email: d.email, ref: ref || "", plan: d.plan === "course" || d.plan === "sprint" ? d.plan : "semester", course: d.course || "" };
   var list = getPasses().filter(function(x){ return !(x.ref && x.ref === p.ref); });
   list.push(p);
   try { localStorage.setItem(PASSES_KEY, JSON.stringify(list)); localStorage.removeItem(PAYREF_KEY); } catch(e){}
@@ -640,15 +646,16 @@ function fmtDate(ms){ try { return new Date(ms).toLocaleDateString(undefined, { 
 function naira(n){ return "₦" + Number(n).toLocaleString("en-NG"); }
 function payOff(){ return !!(priceInfo && priceInfo.payments === false); }
 function planPrice(plan){ return priceInfo && priceInfo.prices ? priceInfo.prices[plan] : null; }
+function planDaysOf(p){ var d = priceInfo && priceInfo.planDays; return d && d[p] ? d[p] : p === "sprint" ? 14 : (priceInfo && priceInfo.days) || 180; }
 function priceText(plan){ var n = planPrice(plan); return n ? naira(n) : "…"; }
-function passName(p){ return p.plan === "course" ? p.course : "All courses (semester)"; }
+function passName(p){ return p.plan === "course" ? p.course : p.plan === "sprint" ? "All courses (exam sprint)" : "All courses (semester)"; }
 var PAY_ERR = {
   device_limit: "This Premium pass is already used on 2 phones. Use one of those phones, or contact us.",
   not_found: "We could not find a payment with that email and reference. Check both and try again.",
   bad_input: "Type the email you paid with and the reference that starts with NSD-.",
   bad_email: "That email does not look right. Check it and try again.",
   bad_course: "Type a course code like COS201.",
-  bad_plan: "Choose one course or the whole semester.",
+  bad_plan: "Choose one course, the whole semester or an exam sprint.",
   unknown_reference: "We could not find that payment.",
   payments_off: "Payments open soon. Your free test on each course still works."
 };
@@ -670,9 +677,9 @@ var PREMIUM_FEATS = [
   ["phone", "On your account", "Saved to your Google account. Sign in on another phone and it is there."]
 ];
 var PREMIUM_FAQ = [
-  ["Which plan should I pick?", "If you only struggle with one or two courses, buy those. If you take many courses, the semester pass is simpler and costs the same as 12 single courses."],
+  ["Which plan should I pick?", "If you only struggle with one or two courses, buy those. If you take many courses, the semester pass is simpler and costs the same as 5 single courses. Exam week? The 14-day sprint opens every course."],
   ["I paid but Premium is not on.", "Wait a minute, then tap Check again. Or open Restore Premium below and type your email and the NSD- reference."],
-  ["Is this a subscription?", "No. You pay once. It lasts 180 days and does not renew by itself."]
+  ["Is this a subscription?", "No. You pay once. Course and semester passes last 180 days, the exam sprint lasts 14 days. Nothing renews by itself."]
 ];
 function premiumHTML(){
   if (!PAY_API) return '<div class="card nf"><h1>Premium is coming soon</h1><p class="muted">Notes, flashcards and course material are free to use now.</p><a class="btn primary" href="#/">Go back home</a></div>';
@@ -699,13 +706,17 @@ function premiumHTML(){
       return '<li><span class="pm-badge">' + PI.check + ' ' + esc(passName(p)) + '</span> until ' + esc(fmtDate(p.expires)) + (p.ref ? ' <span class="muted small-t">ref <span class="mono">' + esc(p.ref) + '</span></span>' : '') + '</li>';
     }).join("") + '</ul><p class="muted small-t">Keep each reference. With your email, it turns on Premium on a second phone.</p></div>';
   }
+  h += freeProHTML();
   h += '<form id="payForm" novalidate><fieldset class="pm-plans"><legend class="sr-only">Choose a plan</legend>';
   h += '<label class="pm-plan"><input type="radio" name="plan" value="course" checked><span class="pm-plan-in">' +
-    '<span class="pm-plan-name">One course</span><span class="pm-price" id="pcCourse">' + esc(priceText("course")) + '</span><span class="pm-per">per course · ' + esc(priceInfo ? priceInfo.days : 180) + ' days</span>' +
+    '<span class="pm-plan-name">One course</span><span class="pm-price" id="pcCourse">' + esc(priceText("course")) + '</span><span class="pm-per">per course · ' + esc(planDaysOf("course")) + ' days</span>' +
     '<span class="pm-li">' + PI.check + ' Premium for the course you pick</span><span class="pm-li">' + PI.check + ' Add more courses any time</span></span></label>';
   h += '<label class="pm-plan pm-best"><input type="radio" name="plan" value="semester"><span class="pm-plan-in"><span class="pm-ribbon">Best value</span>' +
-    '<span class="pm-plan-name">Whole semester</span><span class="pm-price" id="pcSem">' + esc(priceText("semester")) + '</span><span class="pm-per">all courses · ' + esc(priceInfo ? priceInfo.days : 180) + ' days</span>' +
-    '<span class="pm-li">' + PI.check + ' Every course on Study Desk</span><span class="pm-li">' + PI.check + ' Same price as 12 courses</span></span></label>';
+    '<span class="pm-plan-name">Whole semester</span><span class="pm-price" id="pcSem">' + esc(priceText("semester")) + '</span><span class="pm-per">all courses · ' + esc(planDaysOf("semester")) + ' days</span>' +
+    '<span class="pm-li">' + PI.check + ' Every course on Study Desk</span><span class="pm-li">' + PI.check + ' Same price as 5 courses</span></span></label>';
+  h += '<label class="pm-plan"><input type="radio" name="plan" value="sprint"><span class="pm-plan-in">' +
+    '<span class="pm-plan-name">Exam sprint</span><span class="pm-price" id="pcSprint">' + esc(priceText("sprint")) + '</span><span class="pm-per">all courses · ' + esc(planDaysOf("sprint")) + ' days</span>' +
+    '<span class="pm-li">' + PI.check + ' Every course for exam week</span><span class="pm-li">' + PI.check + ' Cheapest way to revise everything</span></span></label>';
   h += '</fieldset>';
   h += '<div class="card pm-pay"><h2 class="h-sm">Pay securely</h2>';
   h += '<p class="notice small-t" id="payOffNote"' + (payOff() ? '' : ' hidden') + '>Payments open soon. We are finishing setup with Monnify. Your first test on each course is free now.</p>';
@@ -719,7 +730,7 @@ function premiumHTML(){
     return '<div class="pm-feat"><span class="pm-ico">' + PI[f[0]] + '</span><h3>' + esc(f[1]) + '</h3><p class="muted">' + esc(f[2]) + '</p></div>';
   }).join("") + '</section>';
   h += '<section class="card pm-steps"><h2 class="h-sm">How it works</h2><ol>' +
-    '<li><b>Pick a plan</b><span class="muted">One course or the whole semester.</span></li>' +
+    '<li><b>Pick a plan</b><span class="muted">One course, the whole semester or an exam sprint.</span></li>' +
     '<li><b>Pay on Monnify</b><span class="muted">Bank transfer, card or USSD.</span></li>' +
     '<li><b>Study</b><span class="muted">Premium turns on right away on this phone.</span></li></ol></section>';
   h += '<section class="pm-faq"><h2 class="h-sm">Questions</h2>' + PREMIUM_FAQ.map(function(q){
@@ -732,14 +743,14 @@ function premiumHTML(){
   return h;
 }
 function handlePassReply(d, msgEl, ref){
-  if (d._status === 200 && d.token){ addPass(d, ref); toast(d.plan === "course" ? "Premium is active for " + d.course : "Premium is active for all courses"); go({ name: "premium" }); return true; }
+  if (d._status === 200 && d.token){ addPass(d, ref); toast(d.plan === "course" ? "Premium is active for " + d.course : d.plan === "sprint" ? "Exam sprint active: all courses for " + planDaysOf("sprint") + " days" : "Premium is active for all courses"); go({ name: "premium" }); return true; }
   if (d._status === 202){ if (msgEl) msgEl.textContent = "Payment not confirmed yet. If you paid, wait a minute and check again."; return false; }
   var m = PAY_ERR[d.error] || "Something went wrong. Check your connection and try again.";
   if (msgEl) msgEl.textContent = m; else toast(m, 4000);
   return false;
 }
 function selPlan(){ var r = document.querySelector('input[name="plan"]:checked'); return r ? r.value : "course"; }
-function itemFor(plan, code){ return [{ item_id: plan === "course" ? "course-" + code : "semester", item_name: plan === "course" ? "Premium " + code : "Premium semester" }]; }
+function itemFor(plan, code){ return [{ item_id: plan === "course" ? "course-" + code : plan, item_name: plan === "course" ? "Premium " + code : plan === "sprint" ? "Premium exam sprint" : "Premium semester" }]; }
 function syncPlan(){
   var plan = selPlan(), cb = $("#courseBox"), btn = $("#payBtn");
   if (cb) cb.hidden = plan !== "course";
@@ -760,7 +771,7 @@ function bindPremium(){
     if (!ref){ msg.textContent = "No payment reference found. If you paid, use Restore on the Premium page."; return; }
     var check = function(){
       tries++;
-      payApi("/pay/verify", { paymentReference: ref, deviceId: deviceId() }).then(function(d){
+      withLogin({ paymentReference: ref, deviceId: deviceId() }).then(function(body){ return payApi("/pay/verify", body); }).then(function(d){
         if (view !== v) return;
         if (d._status === 200 && d.token){
           var amt = saved && saved.ref === ref && saved.amount ? saved.amount : planPrice(d.plan) || 0;
@@ -778,7 +789,8 @@ function bindPremium(){
   if (!priceInfo) payApi("/").then(function(d){
     if (d && d.prices){
       priceInfo = d;
-      var a = $("#pcCourse"), b = $("#pcSem");
+      var a = $("#pcCourse"), b = $("#pcSem"), c3 = $("#pcSprint");
+    if (c3) c3.textContent = priceText("sprint");
       if (a) a.textContent = priceText("course");
       if (b) b.textContent = priceText("semester");
       syncPlan(); updateAcct();
@@ -829,12 +841,12 @@ var INFO_PAGES = {
     title: 'Questions and answers',
     lead: 'Short answers to the questions students ask most.',
     html: '<details class="faq"><summary>Is Study Desk free?</summary>' +
-      '<p>Notes, flashcards, past question files and course material links are free, with no sign-up. Practice tests need a Google sign-in: your first test on each course is free (25 questions), then you unlock the full question bank for one course or the whole semester.</p></details>' +
+      '<p>Notes, flashcards, past question files and course material links are free, with no sign-up. Practice tests need a Google sign-in: your first test on each course is free (10 questions: 8 multiple-choice and 2 fill-in, marked once), then you unlock the full question bank for one course or the whole semester.</p></details>' +
       '<details class="faq"><summary>What does Premium add?</summary>' +
       '<p>Premium unlocks every practice question for the course (or all courses), with timed tests, study mode, your mistake bank and weak-topic tests. It is saved to your Google account.</p></details>' +
       '<details class="faq"><summary>Should I buy one course or the whole semester?</summary>' +
-      '<p>One course costs ₦500 and covers one course code. The whole semester costs ₦6,000 and covers all courses. Both last 180 days.</p>' +
-      '<p>If you need help with only a few courses, one course is cheaper. The semester plan costs the same as 12 single-course passes. Most students take several courses, so the semester plan is simpler and saves money once you need more than 12.</p></details>' +
+      '<p>One course costs ₦500 and covers one course code. The whole semester costs ₦2,500 and covers all courses. Both last 180 days. The exam sprint costs ₦1,000 and covers all courses for 14 days.</p>' +
+      '<p>If you need help with only a few courses, one course is cheaper. The semester plan costs the same as 5 single-course passes, so it saves money once you need more than 5. In exam week, the 14-day sprint covers every course for ₦1,000.</p></details>' +
       '<details class="faq"><summary>How do I pay?</summary>' +
       '<p>Payment goes through Monnify (by Moniepoint), on a secure hosted page. You can pay by bank transfer, card or USSD. Study Desk never sees or stores your card details.</p></details>' +
       '<details class="faq"><summary>I paid, but Premium is not showing. What do I do?</summary>' +
@@ -867,7 +879,7 @@ var INFO_PAGES = {
       '<li>Do not copy Premium content.</li>' +
       '<li>We can end a pass that is abused, for example if it is shared widely.</li></ul>' +
       '<h2 class="h-sm">Prices and plans</h2>' +
-      '<p>One course is ₦500. The whole semester is ₦6,000. Each pass lasts 180 days.</p>' +
+      '<p>One course is ₦500 and the whole semester is ₦2,500; each lasts 180 days. The exam sprint is ₦1,000 for all courses over 14 days.</p>' +
       '<p>Payment is one time. There is no subscription and no auto-renew.</p>' +
       '<p>Prices can change. A price change never applies to a pass you already bought.</p>' +
       '<h2 class="h-sm">Governing law</h2>' +
@@ -919,9 +931,9 @@ var INFO_PAGES = {
   },
   contact: {
     title: 'Contact us',
-    lead: 'Send us an email and we will reply.',
-    html: '<h2 class="h-sm">Email</h2>' +
-      '<p>Write to {{EMAIL}}.</p>' +
+    lead: 'Send us a message and we will reply.',
+    html: '{{FORM}}<h2 class="h-sm">Other ways</h2>' +
+      '<p>You can also use {{EMAIL}}.</p>' +
       '<ul><li>For payment questions, include your NSD- reference.</li>' +
       '<li>We reply within 2 working days.</li></ul>' +
       '<h2 class="h-sm">Course questions</h2>' +
@@ -934,11 +946,11 @@ var INFO_PAGES = {
 var CONTACT_EMAIL = "";
 var INFO_ORDER = [["faq", "FAQ"], ["terms", "Terms"], ["privacy", "Privacy"], ["refunds", "Refunds"], ["contact", "Contact"]];
 function infoHTML(){
-  var p = INFO_PAGES[view.page], mail = CONTACT_EMAIL ? '<a href="mailto:' + esc(CONTACT_EMAIL) + '">' + esc(CONTACT_EMAIL) + '</a>' : '<b>our support email (being set up)</b>';
+  var p = INFO_PAGES[view.page], mail = CONTACT_EMAIL ? '<a href="mailto:' + esc(CONTACT_EMAIL) + '">' + esc(CONTACT_EMAIL) + '</a>' : '<a href="#/contact">our contact form</a>';
   var nav = '<nav class="info-nav" aria-label="Help pages">' + INFO_ORDER.map(function(x){
     return '<a href="#/' + x[0] + '"' + (x[0] === view.page ? ' aria-current="page"' : '') + '>' + x[1] + '</a>';
   }).join("") + (PAY_API ? '<a href="#/premium">Premium</a>' : '') + '</nav>';
-  return '<div class="info-wrap">' + nav + '<article class="card info"><h1>' + esc(p.title) + '</h1><p class="pm-lead">' + esc(p.lead) + '</p>' + p.html.split("{{EMAIL}}").join(mail) + '</article></div>';
+  return '<div class="info-wrap">' + nav + '<article class="card info"><h1>' + esc(p.title) + '</h1><p class="pm-lead">' + esc(p.lead) + '</p>' + p.html.split("{{EMAIL}}").join(mail).split("{{FORM}}").join(PAY_API ? '<form id="contactForm" class="ct-form"><label class="fld">Your message<textarea id="ctText" rows="5" maxlength="2000" required></textarea></label><label class="fld">Email or WhatsApp number (so we can reply)<input id="ctContact" type="text" maxlength="120" autocomplete="email"></label><button class="btn primary" type="submit">Send message</button></form>' : '') + '</article></div>';
 }
 
 /* ===== ACCOUNT (Google sign-in via Firebase; optional, the site works without it) ===== */
@@ -951,7 +963,8 @@ function acctSignIn(btn){
     toast(/popup-blocked/.test(c) ? "Your browser blocked the sign-in window. Allow pop-ups for this site and try again." : "Could not sign in. Check your connection and try again.", 4500);
   });
 }
-function acctSignOut(){ accountRestore.uid = ""; window.SDFB.signOut().then(function(){ toast("Signed out"); }); }
+function clearLocalPasses(){ ["study-desk-passes", "study-desk-pass", "study-desk-payref", "study-desk-run"].forEach(function(k){ try { localStorage.removeItem(k); } catch(e){} }); }
+function acctSignOut(){ accountRestore.uid = ""; clearLocalPasses(); window.SDFB.signOut().then(function(){ toast("Signed out"); }); }
 function initialOf(u){ return ((u && (u.name || u.email)) || "?").trim().charAt(0).toUpperCase() || "?"; }
 var GLOGO = '<svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 7l7.4 5.7c4.3-4 6.9-9.9 6.9-17.2z"/><path fill="#FBBC05" d="M10.6 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.7 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.5 2.3-6.2 0-11.5-4.1-13.4-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>';
 function accountHTML(){
@@ -977,6 +990,7 @@ function accountHTML(){
     : '<p class="muted">No Premium on this phone yet.' + (PAY_API ? ' If you bought it while signed in, it turns on here by itself.' : '') + '</p>';
   if (PAY_API) h += '<a class="btn" href="#/premium">' + (mine.length ? "Manage Premium" : "See Premium") + '</a>';
   h += '</div>';
+  if (canInstall()) h += '<div class="card ac-sec"><h2 class="h-sm">Save Study Desk to your phone</h2><p class="muted">Opens like an app and works offline for pages you have opened.</p><button class="btn ac-install" id="acInstall" type="button">Install app</button></div>';
   h += '<div class="ac-links"><a class="card ac-link" href="#/progress"><b>My progress</b><span class="muted small-t">Scores for every course</span></a>' +
     '<a class="card ac-link" href="#/faq"><b>Help &amp; FAQ</b><span class="muted small-t">Questions and answers</span></a></div>';
   h += '<div class="row pm-center"><button class="btn danger" id="acOut" type="button">Sign out</button></div>';
@@ -986,6 +1000,7 @@ function accountHTML(){
 function bindAccount(){
   var b = $("#acIn"); if (b) b.onclick = function(){ acctSignIn(b); };
   var o = $("#acOut"); if (o) o.onclick = acctSignOut;
+  var ins = $("#acInstall"); if (ins && ib) ins.onclick = function(){ ib.onclick(); };
 }
 // Header button: "Sign in" when signed out, the user's initial when signed in.
 function updateHeadAcct(){
@@ -1129,6 +1144,7 @@ function modeVal(name){ var r = document.querySelector('input[name="' + name + '
 function quickTest(b){
   if (starting) return;
   var code = b.getAttribute("data-test");
+  if (BY[code] && BY[code].qmode === "free"){ startTest(code, { mode: "exam", btn: b }); return; }
   modal("How do you want to practise " + code + "?",
     '<p><b>Real exam mode</b><br>Timed test — see your score and answers at the end.</p><p><b>Study mode</b><br>Show right answer after each question (helps you learn).</p>', [
     { label: "Cancel" },
@@ -1237,9 +1253,23 @@ function homeHTML(){
   h += '<p class="muted"><b>Where do the questions come from?</b> From the course material for each course, plus real past questions where we have them. Always check with your own course material.</p>';
   h += '<p class="muted"><b>Can I use it without data?</b> After your first visit, pages you opened also work offline.</p>';
   h += '<p class="muted" style="margin-bottom:0"><b>Is this NOUN\'s website?</b> No. It is a free, unofficial study site made by students.</p></details></section>';
-  if (PAY_API) h += '<section><div class="card premium-cta"><h2 class="h-sm">Study Desk Premium</h2><p class="muted">Premium for one course (₦500) or the whole semester (₦6,000). First test on each course is free.</p><a class="btn primary" href="#/premium">See Premium</a></div></section>';
+  if (PAY_API) h += '<section>' + proCardHTML() + '</section>';
   h += '<section><div class="card share-site"><h2 class="h-sm">Know someone writing NOUN exams?</h2><p class="muted">Send them the site. It is free for everyone.</p>' + waBtn("Practice tests for every NOUN course, first test free. Type your course code and start: " + SITE_URL, "Share on WhatsApp") + '</div></section>';
   return h;
+}
+function freeSize(){ var f = priceInfo && priceInfo.free; return f ? (Number(f.mcq) || 0) + (Number(f.fib) || 0) : 10; }
+var PAY_WAYS = 'Pay in 30 seconds via Bank Transfer, OPay, PalmPay, USSD, or Card (Monnify).';
+function proCardHTML(){
+  return '<div class="card pro-card premium-cta"><span class="fx-pill">Pro</span><h2 class="h-sm">Study Desk Pro</h2><ul>' +
+    '<li>Every practice question, not just the free sample</li><li>Full answers and explanations after each test</li><li>Study mode with the answer after each question</li></ul>' +
+    '<p class="muted">One course ' + esc(priceText("course")) + ', the whole semester ' + esc(priceText("semester")) + ', or a 14-day exam sprint ' + esc(priceText("sprint")) + '. Notes and flashcards stay free.</p>' +
+    '<a class="btn primary" href="#/premium">See Pro</a><p class="muted small-t pay-ways">' + esc(PAY_WAYS) + '</p></div>';
+}
+function freeProHTML(){
+  var y = '<span class="y" aria-label="Yes">✓</span>', n = '<span class="n" aria-label="No">–</span>';
+  var rows = [['Notes, flashcards, course PDFs', y, y], ['Timed practice test per course', freeSize() + ' questions', 'Full bank'], ['Your score', y, y], ['Right answers + explanations', '3 samples', 'All'], ['Study mode (answer after each question)', n, y], ['Retake as often as you like', n, y]];
+  return '<section class="card pm-fvp"><h2 class="h-sm">Free vs Pro</h2><table class="fvp"><thead><tr><th scope="col">What you get</th><th scope="col">Free</th><th scope="col" class="pro">Pro</th></tr></thead><tbody>' +
+    rows.map(function(r){ return '<tr><th scope="row">' + esc(r[0]) + '</th><td>' + r[1] + '</td><td>' + r[2] + '</td></tr>'; }).join('') + '</tbody></table></section>';
 }
 // Home hero: start the timed free exam for a typed or tapped code; otherwise show matching courses.
 function freeExam(raw, btn){
@@ -1508,7 +1538,7 @@ function lockedPracticeHTML(c){
   var h = '<div class="card q-lock"><span class="pm-badge">' + PI.lock + ' ' + plural(n, "practice question", "practice questions") + '</span><h2>Practise ' + esc(c.code) + ' like the real exam</h2>';
   if (!PAY_API || !fbOn) return h + '<p class="muted">Practice tests are being set up. Notes and flashcards are free to use now.</p></div>';
   h += u
-    ? '<p class="muted">Your first ' + esc(c.code) + ' test is free: 25 questions, open for 3 hours. After that, unlock all ' + n + ' questions for ' + naira(planPrice("course") || 500) + '.</p>'
+    ? '<p class="muted">Your first ' + esc(c.code) + ' test is free: 10 questions (8 multiple-choice + 2 fill-in), marked once, open for 3 hours. After that, unlock all ' + n + ' questions for ' + naira(planPrice("course") || 500) + '.</p>'
     : '<p class="muted">Sign in with Google to practise. Your <b>first test on each course is free</b>. What you buy stays on your Google account.</p>';
   h += '<div class="row"><button class="btn primary" id="qLoad" type="button">' + (u ? "Load my questions" : GLOGO + " <span>Sign in with Google</span>") + '</button>' +
     '<a class="btn" href="#/premium" data-buy="' + esc(c.code) + '">' + (payOff() ? 'Full bank ' + naira(planPrice("course") || 500) + ' · payments open soon' : 'Unlock all for ' + naira(planPrice("course") || 500)) + '</a></div></div>';
@@ -1518,7 +1548,7 @@ function practiceHTML(c){
   if (!qReady(c)) return lockedPracticeHTML(c);
   var n = c.mcq.length + c.fib.length, pq = pqCount(c), nb = bankKeys(c.code).length, wm = weakMods(c.code), nw = wm.length ? weakCount(c, wm) : 0;
   var h = '<div class="grid g-2"><div class="card"><h2>Start a practice test</h2><p class="muted small-t">' + plural(c.mcq.length, "multiple-choice", "multiple-choice") + ' and ' + c.fib.length + ' fill-in-the-gap questions' + (pq ? ', including <b>' + pq + ' real past questions</b>' : "") + '.</p>';
-  if (c.qmode === "free") h += '<p class="notice small-t">Free test: ' + n + ' of ' + c.qtotal + ' questions, open until ' + esc(new Date(c.freeEnds).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) + '. <a href="#/premium" data-buy="' + esc(c.code) + '">' + (payOff() ? 'Full ' + c.qtotal + ' soon' : 'Unlock all ' + c.qtotal) + '</a></p>';
+  if (c.qmode === "free") h += '<p class="notice small-t">Free test: ' + n + ' of ' + c.qtotal + ' questions, marked once at the end, open until ' + esc(new Date(c.freeEnds).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) + '. <a href="#/premium" data-buy="' + esc(c.code) + '">' + (payOff() ? 'Full ' + c.qtotal + ' soon' : 'Unlock all ' + c.qtotal) + '</a></p>';
   h += modeHTML("pMode");
   h += '<div class="grid g-form">';
   h += '<label class="f">Questions<select id="pCount"><option value="10">10</option><option value="20">20</option>' + (n >= 50 ? '<option value="50" selected>50</option>' : "") + (n >= 100 ? '<option value="100">100</option>' : "") + '<option value="0"' + (n >= 50 ? "" : " selected") + '>All (' + n + ')</option></select></label>';
@@ -1543,9 +1573,9 @@ function startExam(codes, count, minutes, kind, mode, sel){
       var key = qKey(code, "mcq", m[1]);
       if (!keep(!!m[5], key, m[0])) return;
       var order = shuffle(m[2].map(function(_, i){ return i; }));
-      items.push({ t: "mcq", code: code, mod: m[0], q: m[1], opts: order.map(function(i){ return m[2][i]; }), ans: order.indexOf(m[3]), exp: m[4] || "", pq: !!m[5], key: key });
+      items.push({ t: "mcq", code: code, mod: m[0], q: m[1], opts: order.map(function(i){ return m[2][i]; }), ans: m[3] == null ? -1 : order.indexOf(m[3]), hide: m[3] == null, exp: m[4] || "", pq: !!m[5], key: key });
     });
-    if (kind !== "mcq") c.fib.forEach(function(f){ var key = qKey(code, "fib", f[1]); if (keep(!!f[4], key, f[0])) items.push({ t: "fib", code: code, mod: f[0], q: f[1], acc: f[2], exp: f[3] || "", pq: !!f[4], key: key }); });
+    if (kind !== "mcq") c.fib.forEach(function(f){ var key = qKey(code, "fib", f[1]); if (keep(!!f[4], key, f[0])) items.push({ t: "fib", code: code, mod: f[0], q: f[1], acc: f[2] || [], hide: f[2] == null, exp: f[3] || "", pq: !!f[4], key: key }); });
   });
   if (!items.length){ modal("No questions", "There are no questions of that type for this course. Pick another question type.", [{ label: "OK" }]); return; }
   items = shuffle(items);
@@ -1554,6 +1584,7 @@ function startExam(codes, count, minutes, kind, mode, sel){
   items.sort(function(a, b){ return (a.t === "fib") - (b.t === "fib"); });
   minutes = Math.max(1, Math.min(180, +minutes || 30));
   mode = mode === "study" ? "study" : "exam";
+  if (mode === "study" && items.some(function(it){ return it.hide; })){ mode = "exam"; toast("Free test runs in exam mode. You see answers at the end.", 3500); }
   S.mode = mode; save();
   var blank = function(v){ return items.map(function(){ return v; }); };
   X = { codes: codes, kind: kind, sel: sel || null, items: items, ans: blank(null), flag: blank(false), unsure: blank(false), locked: blank(false), strike: items.map(function(){ return []; }), time: blank(0), qAt: Date.now(), rid: String(Date.now()) + Math.random(), instant: mode === "study", cur: 0, minutes: minutes, start: Date.now(), endAt: Date.now() + minutes * 60000, done: false };
@@ -1695,9 +1726,33 @@ function confirmQuit(){
 function finishExam(timeUp){
   if (!X || X.done) return;
   logTime(); X.done = true; stopTimer(); clearRun(); calcShow(false);
+  X.timeUp = timeUp;
+  if (X.items.some(function(it){ return it.hide; })) gradeFree(); else scoreExam();
+}
+// Free test: answers live on the server, which marks the test once.
+function gradeFree(){
+  var code = X.codes[0], ans = { mcq: {}, fib: {} };
+  X.items.forEach(function(it, k){ var a = X.ans[k]; if (it.t === "mcq"){ if (a !== null && a >= 0) ans.mcq[it.q] = it.opts[a]; } else if (a && String(a).trim()) ans.fib[it.q] = String(a); });
+  toast("Marking your test…");
+  withLogin({ code: code, answers: ans }).then(function(body){ return payApi("/exam/grade", body); }).then(function(d){
+    if (d._status === 200 && d.results){
+      X.srv = {}; d.results.forEach(function(r){ X.srv[r.q] = !!r.ok; });
+      (d.samples || []).forEach(function(sm){ X.items.forEach(function(it){ if (it.q !== sm.q) return; if (it.t === "mcq" && sm.t === "mcq"){ var i = it.opts.indexOf(sm.ans); if (i >= 0){ it.ans = i; it.hide = false; } } else if (it.t === "fib" && sm.t === "fib" && sm.acc){ it.acc = sm.acc; it.hide = false; } if (!it.hide && sm.exp) it.exp = sm.exp; }); });
+      scoreExam(); return;
+    }
+    if (d._status === 401 || d._status === 402 || d._status === 409){ var e = gateErr(d._status === 401 ? "sign_in" : d._status === 409 ? "in_use" : "pay"); X = null; go({ name: "home" }); showGate(e, code); return; }
+    throw new Error("grade");
+  }).then(null, function(){
+    modal("Could not mark your test", "Check your connection and try again. Your answers are still here.", [
+      { label: "Quit", fn: function(){ X = null; go({ name: "home" }); } },
+      { label: "Try again", cls: "primary", fn: function(){ if (X) gradeFree(); } }
+    ]);
+  });
+}
+function scoreExam(){
   var correct = 0, mods = {};
   X.res = X.items.map(function(it, k){
-    var a = X.ans[k], ok = it.t === "mcq" ? a === it.ans : fibCorrect(a, it.acc);
+    var a = X.ans[k], ok = X.srv && it.q in X.srv ? X.srv[it.q] : it.t === "mcq" ? a === it.ans : fibCorrect(a, it.acc);
     if (ok) correct++;
     var key = it.code + "|" + it.mod; mods[key] = mods[key] || [0, 0]; mods[key][1]++; if (ok) mods[key][0]++;
     return ok;
@@ -1709,7 +1764,6 @@ function finishExam(timeUp){
   X.attempt = attempt;
   S.attempts.push(attempt); if (S.attempts.length > 200) S.attempts = S.attempts.slice(-200);
   save();
-  X.timeUp = timeUp;
   go({ name: "result", filter: "all" });
 }
 
@@ -1718,17 +1772,38 @@ function reviseLink(code, label){
   if (PACKS[code]) return '<a class="btn primary" href="#/course/' + code + '/notes">' + esc(label) + '</a>';
   return '<a class="btn primary" href="#/read/' + esc(code) + '">' + esc(label) + '</a>';
 }
-function reportURL(it){
-  var m = BY[it.code] && BY[it.code].modules ? BY[it.code].modules[it.mod] : null;
-  var body = "Course: " + it.code + "\nTopic: " + (m ? m[0] : "Topic " + (it.mod + 1)) + "\n\nQuestion: " + it.q + "\n";
-  if (it.t === "mcq") body += it.opts.map(function(o, k){ return "ABCD"[k] + ". " + o; }).join("\n") + "\n\nMarked answer: " + "ABCD"[it.ans];
-  else body += "\nMarked answer: " + it.acc.join(" / ");
-  var cut = function(t, n){ var a = Array.from(t); return a.length > n ? a.slice(0, n).join("") + "…" : t; };
-  body = cut(body, 1500);
-  // keep the encoded link short enough for GitHub (non-Latin text grows a lot when encoded)
-  while (encodeURIComponent(body).length > 6000) body = cut(body, Math.floor(Array.from(body).length * 0.8));
-  body += "\n\nWhat is wrong:\n";
-  return "https://github.com/Victorralp/noun-study-desk/issues/new?title=" + encodeURIComponent("Wrong question: " + it.code + " – " + cut(it.q, 60)) + "&body=" + encodeURIComponent(body);
+// Reports go to the API (no GitHub account needed). Values are read on input because the modal clears on close.
+function reportQuestion(it, btn){
+  if (!PAY_API){ location.hash = "#/contact"; return; }
+  var v = { text: "", contact: "" };
+  modal("Report a problem", '<p class="muted small-t">' + esc(it.code) + ': ' + esc(it.q.slice(0, 160)) + '</p><label class="fld">What is wrong?<textarea id="repText" rows="4" maxlength="2000" placeholder="e.g. The marked answer should be B"></textarea></label><label class="fld">Email or WhatsApp (optional, so we can reply)<input id="repContact" type="text" maxlength="120" autocomplete="email"></label>', [
+    { label: "Cancel" },
+    { label: "Send report", cls: "primary", fn: function(){
+      if (v.text.trim().length < 3){ toast("Write a few words about the problem."); return; }
+      var opts = it.t === "mcq" ? "\n" + it.opts.map(function(o, k){ return "ABCD"[k] + ". " + o; }).join("\n") + "\nMarked: " + (it.ans >= 0 ? "ABCD"[it.ans] : "(locked)") : "\nMarked: " + ((it.acc || []).join(" / ") || "(locked)");
+      withLogin({ kind: "question", code: it.code, q: (it.q + opts).slice(0, 600), text: v.text, contact: v.contact, page: location.hash }).then(function(body){ return payApi("/report", body); }).then(function(d){
+        if (d && d.ok){ toast("Thanks. We will check this question."); if (btn){ btn.disabled = true; btn.textContent = "Reported"; } }
+        else toast(d && d._status === 429 ? "Too many reports. Try again later." : "Could not send. Check your connection.", 3500);
+      }, function(){ toast("Could not send. Check your connection.", 3500); });
+    } }
+  ]);
+  var t = $("#repText"), c = $("#repContact");
+  if (t){ t.oninput = function(){ v.text = t.value; }; t.focus(); }
+  if (c) c.oninput = function(){ v.contact = c.value; };
+}
+function bindContact(){
+  var fm = $("#contactForm"); if (!fm) return;
+  fm.onsubmit = function(e){
+    e.preventDefault();
+    var text = $("#ctText").value.trim(), contact = $("#ctContact").value.trim(), btn = $("button", fm);
+    if (text.length < 3){ toast("Write your message first."); return; }
+    btn.disabled = true;
+    withLogin({ kind: "contact", text: text, contact: contact, page: "#/contact" }).then(function(body){ return payApi("/report", body); }).then(function(d){
+      btn.disabled = false;
+      if (d && d.ok){ fm.reset(); toast("Message sent. We will reply to the contact you gave.", 3500); }
+      else toast(d && d._status === 429 ? "Too many messages. Try again later." : "Could not send. Check your connection.", 3500);
+    }, function(){ btn.disabled = false; toast("Could not send. Check your connection.", 3500); });
+  };
 }
 function resultHTML(){
   var a = X.attempt, g = grade(a.pct), one = X.codes.length === 1 ? X.codes[0] : null;
@@ -1761,15 +1836,16 @@ function resultHTML(){
     var ok = X.res[k];
     if (f === "wrong" && ok || f === "unsure" && !uns[k] || f === "flag" && !flg[k]) return;
     var given = X.ans[k], yours, right;
-    if (it.t === "mcq"){ yours = given === null ? "No answer" : "ABCD"[given] + ". " + it.opts[given]; right = "ABCD"[it.ans] + ". " + it.opts[it.ans]; }
-    else { yours = given ? given : "No answer"; right = it.acc[0]; }
+    if (it.t === "mcq"){ yours = given === null ? "No answer" : "ABCD"[given] + ". " + it.opts[given]; right = it.hide ? "" : "ABCD"[it.ans] + ". " + it.opts[it.ans]; }
+    else { yours = given ? given : "No answer"; right = it.hide ? "" : it.acc[0]; }
     var t = Math.round((tm[k] || 0) / 1000);
     h += '<div class="rv ' + (ok ? "" : "wrong") + '"><div class="qnum">Q' + (k + 1) + ' · ' + esc(it.code) + ' · ' + (ok ? "Correct" : "Wrong") + (tm.length ? ' · <span class="rv-time">' + (t >= 60 ? Math.floor(t / 60) + "m " + (t % 60) + "s" : t + "s") + '</span>' : "") + (tm[k] > slow ? ' <span class="tag slow">Slow</span>' : "") + (uns[k] ? ' <span class="tag uns">Not sure</span>' : "") + (it.pq ? ' <span class="tag pq">Past question</span>' : "") + '</div><div class="rv-q">' + esc(it.q) + '</div>';
     if (!ok) h += '<div class="small-t">Your answer: <span class="yours">' + esc(yours) + '</span></div>';
-    h += '<div class="small-t">Answer: <span class="right">' + esc(right) + '</span>' + (it.t === "fib" && it.acc.length > 1 ? ' <span class="muted">(also accepted: ' + esc(it.acc.slice(1).join(", ")) + ')</span>' : "") + '</div>';
+    if (it.hide) h += '<div class="small-t">Answer: <span class="muted">Locked. <a href="#/premium">Unlock Premium</a> to see every answer.</span></div>';
+    else h += '<div class="small-t">Answer: <span class="right">' + esc(right) + '</span>' + (it.t === "fib" && it.acc.length > 1 ? ' <span class="muted">(also accepted: ' + esc(it.acc.slice(1).join(", ")) + ')</span>' : "") + '</div>';
     if (it.exp) h += '<div class="muted small-t">' + esc(it.exp) + '</div>';
-    if (!ok){ var sv = (S.myCards[it.code] || []).some(function(x){ return x[0] === it.q; }); h += '<button class="btn small rv-card" data-mk="' + k + '"' + (sv ? ' disabled>Saved as flashcard' : '>Save as flashcard') + '</button>'; }
-    h += '<a class="rv-report" href="' + reportURL(it) + '" target="_blank" rel="noopener noreferrer" aria-label="Report a problem with question ' + (k + 1) + ' (opens GitHub in a new tab)">Report a problem with this question<span class="sr-only"> (opens GitHub in a new tab)</span></a>';
+    if (!ok && !it.hide){ var sv = (S.myCards[it.code] || []).some(function(x){ return x[0] === it.q; }); h += '<button class="btn small rv-card" data-mk="' + k + '"' + (sv ? ' disabled>Saved as flashcard' : '>Save as flashcard') + '</button>'; }
+    h += '<button class="btn small rv-report" data-rep="' + k + '" aria-label="Report a problem with question ' + (k + 1) + '">Report a problem</button>';
     h += '</div>';
   });
   return h + '</section>';
@@ -1780,7 +1856,7 @@ var libShown = 50;
 function libPrefix(code){ var m = /^[A-Z]+/.exec(code); return m ? m[0] : code; }
 function libraryHTML(){
   var h = '<a class="btn small back-home" href="#/">← Home</a>';
-  h += '<div class="page-head"><h1>All courses</h1><p class="muted">Course material and past question papers for every course code. The PDF files open on <a href="https://puredu.net/noun-e-courseware" target="_blank" rel="noopener noreferrer">puredu.net</a>.</p></div>';
+  h += '<div class="page-head"><h1>All courses</h1><p class="muted">Course material and past question papers for every course code. PDFs are hosted by <a href="https://puredu.net/noun-e-courseware" target="_blank" rel="noopener noreferrer">puredu.net</a>.</p></div>';
   h += '<div class="card lib-search"><label class="f lib-q">Search course code or title<input type="search" id="libQ" autocomplete="off" enterkeyhint="search" placeholder="e.g. GST101" value="' + esc(view.q || "") + '"></label>';
   h += '<label class="f">Prefix<select id="libPre"><option value="">All prefixes</option></select></label>';
   h += '<label class="f">Show<select id="libHas"><option value="">All courses</option><option value="test">Has practice test</option><option value="cw">With course material</option><option value="pq">With past questions</option></select></label></div>';
@@ -1964,6 +2040,7 @@ function bind(){
 
   if (view.name === "result"){
     $all("[data-filter]").forEach(function(b){ b.onclick = function(){ view.filter = b.getAttribute("data-filter"); render(); }; });
+    $all(".rv-report").forEach(function(b){ b.onclick = function(){ reportQuestion(X.items[+b.getAttribute("data-rep")], b); }; });
     $all(".rv-card").forEach(function(b){ b.onclick = function(){ var it = X.items[+b.getAttribute("data-mk")]; if (saveMyCard(it)) toast("Saved. It is due today in your " + it.code + " flashcards."); b.disabled = true; b.textContent = "Saved as flashcard"; }; });
     $("#retry").onclick = function(){
       var x = X, btn = this; btn.disabled = true; btn.textContent = "Loading…";
@@ -2158,12 +2235,13 @@ document.addEventListener("visibilitychange", function(){
 
 /* ---------- install: real prompt where the browser offers one, steps on iPhone, nothing elsewhere ---------- */
 var installEvt = null, ib = $("#installBtn");
+function canInstall(){ return !!ib && !standalone && (!!installEvt || isIOS); }
 var ua = navigator.userAgent || "";
 var isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 var standalone = navigator.standalone === true || !!(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
 if (ib){
   if (isIOS && !standalone) ib.hidden = false;
-  window.addEventListener("beforeinstallprompt", function(e){ e.preventDefault(); installEvt = e; ib.hidden = false; });
+  window.addEventListener("beforeinstallprompt", function(e){ e.preventDefault(); installEvt = e; ib.hidden = false; if (view.name === "account") render(); });
   window.addEventListener("appinstalled", function(){ installEvt = null; ib.hidden = true; });
   ib.onclick = function(){
     if (installEvt){
