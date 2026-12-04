@@ -1221,16 +1221,17 @@ function refreshBank(){
 
 /* ===== HOME ===== */
 function homeHTML(){
-  var h = '<div class="card welcome"><h1>Practise for your exam</h1><p>Free notes and one free test per course. Works for every NOUN course.</p>';
-  h += '<ol class="steps"><li><b>Type your course code</b> below, for example <span class="mono">GST101</span>.</li><li>Tap <b>Start practice test</b>, then pick <b>Real exam mode</b> (timed) or <b>Study mode</b>.</li><li>See your score and the <b>right answer</b> to every question.</li></ol>';
-  h += '<label class="f big-search"><span>Your course code or title</span><input type="search" id="gQ" autocomplete="off" autocapitalize="characters" enterkeyhint="search" placeholder="e.g. GST101"></label>';
-  h += '<div class="common"><span class="muted">Courses every student takes:</span>' + COMMON.map(function(k){ return '<button class="chip-btn" data-pick="' + k + '">' + k + '</button>'; }).join("") + '</div>';
+  // First thing on the page: a free exam. Type a code (or tap a common course) and the timed test starts.
+  var h = '<div class="card welcome free-exam"><span class="fx-pill">Free exam</span><h1>Take a free practice exam</h1><p>Timed like the real NOUN CBT, with your score and the right answers at the end. Your first test on every course is free.</p>';
+  h += '<form id="fxForm" class="fx-form" novalidate><label class="f big-search"><span>Your course code</span><input type="search" id="gQ" autocomplete="off" autocapitalize="characters" enterkeyhint="go" placeholder="e.g. GST101"></label><button class="btn primary fx-go" id="fxGo" type="submit">Start free exam</button></form>';
+  h += '<div class="common"><span class="muted">Or start one every student takes:</span>' + COMMON.map(function(k){ return '<button class="chip-btn" data-fx="' + k + '">' + k + '</button>'; }).join("") + '</div>';
+  if (PAY_API && fbOn) h += '<p class="muted small-t fx-note">You sign in with Google (free) before the test, so your free test is kept on your account. Notes and flashcards need no sign-in.</p>';
   h += '</div><p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut" class="g-out"></div>';
   h += '<section id="bankSec"></section>';
   h += '<section id="mineSec">' + mineHTML() + '</section>';
   if (S.attempts.length) h += '<section><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
   h += '<section><details class="card small faq"><summary aria-expanded="false"><h2>Questions people ask</h2></summary>';
-  h += '<p class="muted"><b>Do I need to log in?</b> No. Your answers and scores are kept on this phone only.' + (PAY_API ? ' The only exception is Premium: if you buy it, we keep your email and payment reference.' + (fbOn ? ' Signing in with Google is optional and only used so Premium works on your other phone.' : '') : ' Nothing you type leaves your phone.') + '</p>';
+  h += '<p class="muted"><b>Do I need to log in?</b> ' + (PAY_API && fbOn ? 'Not for notes, flashcards or course material. Practice tests need a free Google sign-in, so your free test and any Premium stay on your account. Your answers and scores are kept on this phone.' : 'No. Your answers and scores are kept on this phone only. Nothing you type leaves your phone.') + '</p>';
   if (fbOn && FIREBASE_CONFIG.measurementId) h += '<p class="muted"><b>Do you track me?</b> We count visits and which pages are used with Google Analytics, so we know what to improve. No ads, and no ad tracking. Your answers and scores are never sent.</p>';
   h += '<p class="muted"><b>What is the difference between the two modes?</b> Real exam mode is timed and shows your score and answers at the end, like the real exam. Study mode shows the right answer after each question so you learn as you go.</p>';
   h += '<p class="muted"><b>Where do the questions come from?</b> From the course material for each course, plus real past questions where we have them. Always check with your own course material.</p>';
@@ -1239,6 +1240,21 @@ function homeHTML(){
   if (PAY_API) h += '<section><div class="card premium-cta"><h2 class="h-sm">Study Desk Premium</h2><p class="muted">Premium for one course (₦500) or the whole semester (₦6,000). First test on each course is free.</p><a class="btn primary" href="#/premium">See Premium</a></div></section>';
   h += '<section><div class="card share-site"><h2 class="h-sm">Know someone writing NOUN exams?</h2><p class="muted">Send them the site. It is free for everyone.</p>' + waBtn("Practice tests for every NOUN course, first test free. Type your course code and start: " + SITE_URL, "Share on WhatsApp") + '</div></section>';
   return h;
+}
+// Home hero: start the timed free exam for a typed or tapped code; otherwise show matching courses.
+function freeExam(raw, btn){
+  var code = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  var gq = $("#gQ");
+  if (!code){ toast("Type your course code first, for example GST101"); if (gq) gq.focus(); return; }
+  if (gq && gq.value !== code) gq.value = code;
+  loadAll().then(function(){
+    if (view.name !== "home") return;
+    if (hasTest(code)) return startTest(code, { mode: "exam", btn: btn });
+    guestFill();
+    var known = window.LIB && window.LIB.by && window.LIB.by[code];
+    toast(known ? "No practice test for " + code + " yet. See what we have below." : "Course " + code + " not found. Check the code and try again.");
+    var o = $("#gOut"); if (o) o.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, function(){ toast("Could not load the course list. Check your connection and try again."); });
 }
 function mineHTML(){
   if (!S.mine.length) return '<p class="muted tip">Tip: tap <b>☆ Save</b> on a course and it stays on this page next time you visit.</p>';
@@ -1859,7 +1875,8 @@ function bind(){
   if (view.name === "home"){
     refreshBank();
     var gq = $("#gQ"), gt = null;
-    $all("[data-pick]").forEach(function(b){ b.onclick = function(){ gq.value = b.getAttribute("data-pick"); guestFill(); var o = $("#gOut"); if (o) o.scrollIntoView({ block: "nearest", behavior: "smooth" }); }; });
+    $all("[data-fx]").forEach(function(b){ b.onclick = function(){ freeExam(b.getAttribute("data-fx"), b); }; });
+    $("#fxForm").onsubmit = function(e){ e.preventDefault(); freeExam(gq.value, $("#fxGo")); };
     gq.oninput = function(){ clearTimeout(gt); gt = setTimeout(guestFill, 120); };
     loadAll().then(function(){ if (view.name !== "home") return; refreshMine(); guestFill(); }, function(){
       var o = $("#gOut"); if (o && gq.value) o.innerHTML = '<p class="muted">Could not load the course list. Check your connection and reload.</p>';
