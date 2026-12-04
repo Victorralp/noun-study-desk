@@ -540,7 +540,7 @@ function render(push){
   updateHeadAcct();
 }
 
-/* ===== PREMIUM (Monnify checkout via the paywall Worker; secret keys live only on the Worker) ===== */
+/* ===== PREMIUM (Paystack checkout via the paywall Worker; secret keys live only on the Worker) ===== */
 // Empty PAY_API hides every premium entry point. Live site uses the production API on Vercel.
 var PAY_API = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? "http://localhost:8787" : /\.github\.io$/.test(location.hostname) ? "https://study-desk-api.vercel.app/api" : "";
 // Optional Firebase (Google sign-in + Analytics). Paste the web app config from the Firebase console
@@ -719,19 +719,19 @@ function premiumHTML(){
     '<span class="pm-li">' + PI.check + ' Every course for exam week</span><span class="pm-li">' + PI.check + ' Cheapest way to revise everything</span></span></label>';
   h += '</fieldset>';
   h += '<div class="card pm-pay"><h2 class="h-sm">Pay securely</h2>';
-  h += '<p class="notice small-t" id="payOffNote"' + (payOff() ? '' : ' hidden') + '>Payments open soon. We are finishing setup with Monnify. Your first test on each course is free now.</p>';
+  h += '<p class="notice small-t" id="payOffNote"' + (payOff() ? '' : ' hidden') + '>Payments open soon. We are finishing setup with Paystack. Your first test on each course is free now.</p>';
   h += '<div id="acctBox" class="acct" hidden></div>';
   h += '<label class="f" id="courseBox"><span>Course code</span><input type="text" id="payCourse" list="payCourses" autocapitalize="characters" maxlength="6" placeholder="e.g. COS201"><datalist id="payCourses">' + courseOptions() + '</datalist></label>';
   h += '<div class="pm-grid2"><label class="f"><span>Your email</span><input type="email" id="payEmail" autocomplete="email" required placeholder="you@example.com"></label>';
   h += '<label class="f"><span>Your name (optional)</span><input type="text" id="payName" autocomplete="name" maxlength="80"></label></div>';
-  h += '<button class="btn primary pm-cta" id="payBtn" type="submit">Pay with Monnify</button>';
-  h += '<p class="pm-secure muted small-t">' + PI.lock + ' You pay on Monnify\'s secure page. We never see your card. We keep only your email and payment reference so you can restore Premium. <a href="#/privacy">Privacy</a> · <a href="#/refunds">Refunds</a></p></div></form>';
+  h += '<button class="btn primary pm-cta" id="payBtn" type="submit">Pay with Paystack</button>';
+  h += '<p class="pm-secure muted small-t">' + PI.lock + ' You pay on Paystack\'s secure page. We never see your card. We keep only your email and payment reference so you can restore Premium. <a href="#/privacy">Privacy</a> · <a href="#/refunds">Refunds</a></p></div></form>';
   h += '<section class="pm-feats">' + PREMIUM_FEATS.map(function(f){
     return '<div class="pm-feat"><span class="pm-ico">' + PI[f[0]] + '</span><h3>' + esc(f[1]) + '</h3><p class="muted">' + esc(f[2]) + '</p></div>';
   }).join("") + '</section>';
   h += '<section class="card pm-steps"><h2 class="h-sm">How it works</h2><ol>' +
     '<li><b>Pick a plan</b><span class="muted">One course, the whole semester or an exam sprint.</span></li>' +
-    '<li><b>Pay on Monnify</b><span class="muted">Bank transfer, card or USSD.</span></li>' +
+    '<li><b>Pay on Paystack</b><span class="muted">Bank transfer, card or USSD.</span></li>' +
     '<li><b>Study</b><span class="muted">Premium turns on right away on this phone.</span></li></ol></section>';
   h += '<section class="pm-faq"><h2 class="h-sm">Questions</h2>' + PREMIUM_FAQ.map(function(q){
     return '<details class="faq"><summary>' + esc(q[0]) + '</summary><p>' + esc(q[1]) + '</p></details>';
@@ -757,7 +757,7 @@ function syncPlan(){
   var off = payOff(), note = $("#payOffNote");
   if (note) note.hidden = !off;
   if (btn && off){ btn.disabled = true; btn.textContent = "Payments open soon"; return; }
-  if (btn && !btn.disabled) btn.textContent = "Pay " + priceText(plan) + " with Monnify";
+  if (btn && !btn.disabled) btn.textContent = "Pay " + priceText(plan) + " with Paystack";
 }
 function bindBuyLinks(){ $all("[data-buy]").forEach(function(a){ a.onclick = function(e){ e.preventDefault(); unlockCourse(a.getAttribute("data-buy")); }; }); }
 function bindPremium(){
@@ -778,7 +778,7 @@ function bindPremium(){
           track("purchase", { currency: "NGN", value: amt, transaction_id: ref, items: itemFor(d.plan, d.course) });
         }
         if (handlePassReply(d, msg, ref)) return;
-        if (d._status === 202 && tries < 8){ msg.textContent = "Waiting for Monnify to confirm your payment…"; verifyTimer = setTimeout(check, 4000); }
+        if (d._status === 202 && tries < 8){ msg.textContent = "Waiting for Paystack to confirm your payment…"; verifyTimer = setTimeout(check, 4000); }
         else retry.hidden = false;
       }, function(){ if (view === v){ msg.textContent = "Could not reach the server. Check your connection."; retry.hidden = false; } });
     };
@@ -812,7 +812,7 @@ function bindPremium(){
     if (plan === "course" && !CODE_OK.test(code)){ toast(PAY_ERR.bad_course, 3500); $("#payCourse").focus(); return; }
     if (plan === "course" && passFor(code)){ toast("You already have Premium for " + code + ".", 3500); return; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)){ toast(PAY_ERR.bad_email, 3500); $("#payEmail").focus(); return; }
-    btn.disabled = true; btn.textContent = "Opening Monnify…";
+    btn.disabled = true; btn.textContent = "Opening Paystack…";
     var reset = function(){ btn.disabled = false; syncPlan(); };
     var body = { email: email, name: $("#payName").value.trim(), plan: plan };
     if (code) body.course = code;
@@ -848,7 +848,7 @@ var INFO_PAGES = {
       '<p>One course costs ₦500 and covers one course code. The whole semester costs ₦2,500 and covers all courses. Both last 180 days. The exam sprint costs ₦1,000 and covers all courses for 14 days.</p>' +
       '<p>If you need help with only a few courses, one course is cheaper. The semester plan costs the same as 5 single-course passes, so it saves money once you need more than 5. In exam week, the 14-day sprint covers every course for ₦1,000.</p></details>' +
       '<details class="faq"><summary>How do I pay?</summary>' +
-      '<p>Payment goes through Monnify (by Moniepoint), on a secure hosted page. You can pay by bank transfer, card or USSD. Study Desk never sees or stores your card details.</p></details>' +
+      '<p>Payment goes through Paystack, on a secure hosted page. You can pay by bank transfer, card or USSD. Study Desk never sees or stores your card details.</p></details>' +
       '<details class="faq"><summary>I paid, but Premium is not showing. What do I do?</summary>' +
       '<p>Wait one minute, then press Check again. If it still does not work, press Restore and enter your email and your NSD- reference.</p></details>' +
       '<details class="faq"><summary>Can I use Premium on another phone?</summary>' +
@@ -900,7 +900,7 @@ var INFO_PAGES = {
       '<h2 class="h-sm">What we never ask for</h2>' +
       '<ul><li>Your NOUN portal password.</li>' +
       '<li>Your matric number.</li>' +
-      '<li>Your card details. Payment is handled by Monnify, and Study Desk never sees or stores card details.</li></ul>' +
+      '<li>Your card details. Payment is handled by Paystack, and Study Desk never sees or stores card details.</li></ul>' +
       '<h2 class="h-sm">Where data is stored</h2>' +
       '<p>Payment records are kept on our payment server (hosted on Cloudflare or Vercel). If you sign in with Google, your pass list is also kept in Firebase on Google Cloud.</p>' +
       '<h2 class="h-sm">Analytics</h2>' +
@@ -927,7 +927,7 @@ var INFO_PAGES = {
       '<h2 class="h-sm">How to ask</h2>' +
       '<p>Email {{EMAIL}} with your NSD- reference.</p>' +
       '<h2 class="h-sm">How long it takes</h2>' +
-      '<p>Refunds go back to the original payment method through Monnify. This usually takes 5 to 10 working days.</p>'
+      '<p>Refunds go back to the original payment method through Paystack. This usually takes 5 to 10 working days.</p>'
   },
   contact: {
     title: 'Contact us',
@@ -1258,7 +1258,7 @@ function homeHTML(){
   return h;
 }
 function freeSize(){ var f = priceInfo && priceInfo.free; return f ? (Number(f.mcq) || 0) + (Number(f.fib) || 0) : 10; }
-var PAY_WAYS = 'Pay in 30 seconds via Bank Transfer, OPay, PalmPay, USSD, or Card (Monnify).';
+var PAY_WAYS = 'Pay in 30 seconds via Card, Bank Transfer or USSD (Paystack).';
 function proCardHTML(){
   return '<div class="card pro-card premium-cta"><span class="fx-pill">Pro</span><h2 class="h-sm">Study Desk Pro</h2><ul>' +
     '<li>Every practice question, not just the free sample</li><li>Full answers and explanations after each test</li><li>Study mode with the answer after each question</li></ul>' +
