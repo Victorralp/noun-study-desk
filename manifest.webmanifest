@@ -1,12 +1,12 @@
 {
   "name": "Study Desk (unofficial)",
   "short_name": "Study Desk",
-  "description": "Free NOUN notes & flashcards for every course, plus Pro practice exams.",
+  "description": "Free practice tests for every NOUN course. No sign-up.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f8f5f2",
-  "theme_color": "#4a1f5c",
+  "background_color": "#f6f5f1",
+  "theme_color": "#3d3fd6",
   "icons": [
     { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
