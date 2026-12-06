@@ -611,13 +611,56 @@ function refreshBank(){
   if ($("#bankAll")) $("#bankAll").onclick = function(){ startBankTest(this, true); };
 }
 
+// Exam day board: the next exam day's papers by session. Tap a code to find its free timed test. Hidden once the day is over.
+var EXAM_DAY = { date: "2026-12-07", label: "Monday 7 December", slots: [
+  ["8:30 AM", "ANP201 BED122 BIO211 BCJ116 CSS106 ECO106 ECO255 FMC217 FMM102 HCM241 INR222 NOU107 NSC220 PCR118 PHS201 POL126 STT205"],
+  ["11:00 AM", "AGE103 BIO203 CHM102 CSS244 DES111 ECO101 ECO146 ECO256 ESM103 MAC111 MTH210 PCR102 PHS210 PHY203 STT206 TSM243"],
+  ["2:00 PM", "AFS202 BIO107 BIO204 DES101 DES221 ECO254 ESM234 FMC116 INR251 JLS111 MAC212 MCM106 MTH241 NSC218 PCR115 PHS203"]
+], mat: {
+  // Course material PDFs found online for codes with no practice test. Checked 6 Dec 2026.
+  BIO107: "https://nounupdate.com/file-course-materials/BIO107.pdf"
+} };
+function isoDay(d){ return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
+function examDayHTML(){
+  var now = new Date(), today = isoDay(now), tmr = isoDay(new Date(now.getTime() + 864e5));
+  if (!EXAM_DAY || EXAM_DAY.date < today) return "";
+  var when = EXAM_DAY.date === today ? "Today" : EXAM_DAY.date === tmr ? "Tomorrow" : "Coming up";
+  var h = '<section class="card exam-day" aria-labelledby="edH"><span class="ed-pill">' + when + '</span><h2 class="h-sm" id="edH">Writing on ' + esc(EXAM_DAY.label) + '?</h2><p class="muted">Tap your course code to open its free timed practice test.</p>';
+  EXAM_DAY.slots.forEach(function(s){
+    h += '<div class="common ed-slot"><span class="muted"><b>' + esc(s[0]) + '</b></span>' + s[1].split(" ").map(function(k){ return '<button class="chip-btn" data-pick="' + k + '">' + k + '</button>'; }).join("") + '</div>';
+  });
+  h += '<p class="muted small-t ed-note">Check your time and venue on your own exam timetable.<span class="ed-legend" hidden> Faded codes have no practice test on Study Desk yet. A faded code marked 📄 opens its course material.</span></p>';
+  h += '<div class="ed-share">' + waBtn("Writing NOUN exams on " + EXAM_DAY.label + "? Free timed practice tests for your course: " + SITE_URL, "Send to your course group") + '</div></section>';
+  return h;
+}
+// Once the bank list is in, fade the exam-day codes we have no test for, so a tap explains instead of "not found".
+function markExamDay(){
+  var none = 0;
+  $all(".exam-day [data-pick]").forEach(function(b){
+    var k = b.getAttribute("data-pick");
+    if (hasTest(k)) return;
+    none++;
+    b.classList.add("ed-none");
+    var url = EXAM_DAY.mat && EXAM_DAY.mat[k];
+    if (url){
+      b.classList.add("ed-mat");
+      b.setAttribute("aria-label", k + ", no practice test yet, opens course material PDF");
+      b.onclick = function(){ window.open(url, "_blank", "noopener"); toast("No practice test for " + k + " yet. Opening its course material PDF."); };
+    } else {
+      b.setAttribute("aria-label", k + ", no practice test yet");
+      b.onclick = function(){ toast("No practice test for " + k + " yet, and no free material for it online. Read your printed course material."); };
+    }
+  });
+  var lg = $(".exam-day .ed-legend"); if (lg && none) lg.hidden = false;
+}
+
 /* ===== HOME ===== */
 function homeHTML(){
   var h = '<div class="card welcome"><h1>Practise for your exam</h1><p>Free. No sign-up. Works for every NOUN course.</p>';
   h += '<ol class="steps"><li><b>Type your course code</b> below, for example <span class="mono">GST101</span>.</li><li>Tap <b>Start practice test</b>, then pick <b>Real exam mode</b> (timed) or <b>Study mode</b>.</li><li>See your score and the <b>right answer</b> to every question.</li></ol>';
   h += '<label class="f big-search"><span>Your course code or title</span><input type="search" id="gQ" autocomplete="off" autocapitalize="characters" enterkeyhint="search" placeholder="e.g. GST101"></label>';
   h += '<div class="common"><span class="muted">Courses every student takes:</span>' + COMMON.map(function(k){ return '<button class="chip-btn" data-pick="' + k + '">' + k + '</button>'; }).join("") + '</div>';
-  h += '</div><p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut" class="g-out"></div>';
+  h += '</div><p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut" class="g-out"></div>'; h += examDayHTML();
   h += '<section id="bankSec"></section>';
   h += '<section id="mineSec">' + mineHTML() + '</section>';
   if (S.attempts.length) h += '<section><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
@@ -1238,7 +1281,7 @@ function bind(){
     var gq = $("#gQ"), gt = null;
     $all("[data-pick]").forEach(function(b){ b.onclick = function(){ gq.value = b.getAttribute("data-pick"); guestFill(); var o = $("#gOut"); if (o) o.scrollIntoView({ block: "nearest", behavior: "smooth" }); }; });
     gq.oninput = function(){ clearTimeout(gt); gt = setTimeout(guestFill, 120); };
-    loadAll().then(function(){ if (view.name !== "home") return; refreshMine(); guestFill(); }, function(){
+    loadAll().then(function(){ if (view.name !== "home") return; refreshMine(); guestFill(); markExamDay(); }, function(){
       var o = $("#gOut"); if (o && gq.value) o.innerHTML = '<p class="muted">Could not load the course list. Check your connection and reload.</p>';
     });
   }

@@ -480,3 +480,5 @@ body.exam-mode #installBtn{display:none!important}
 .cc-fc{margin-top:8px}
 .cc-fc a{color:inherit}
 .bar.fc-bar i{background:var(--good)}
+
+.exam-day{margin-top:16px}.exam-day .ed-pill{display:inline-block;background:var(--accent);color:var(--surface);border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700;margin-bottom:6px}.exam-day .ed-slot{margin-top:14px}.exam-day .ed-note{margin:14px 0 10px}.exam-day .chip-btn.ed-none{border-style:dashed;border-color:var(--line);color:var(--muted);opacity:.6}.exam-day .chip-btn.ed-none:hover{background:none}.exam-day .chip-btn.ed-none.ed-mat{opacity:.85}.exam-day .chip-btn.ed-none.ed-mat::after{content:" F4C4"}
