@@ -13,6 +13,10 @@ window.STUDY_PACK = function(p){
 // Courses every student takes: one-tap shortcuts on the home page.
 var COMMON = ["GST101", "GST102", "GST104", "GST105", "GST201", "GST202", "GST203", "GST204", "GST301", "GST302"];
 var SITE_URL = "https://victorralp.github.io/noun-study-desk/";
+// WhatsApp number that receives question reports, digits only with country code (e.g. "2348012345678").
+// Leave empty and reports fall back to a prefilled GitHub issue.
+var REPORT_WA = "2349014131763";
+var REPORT_REASONS = ["Marked answer is wrong", "Typo or unclear wording", "Options missing or repeated", "Something else"];
 // New course codes whose material is only online under the older code that covers the same topics.
 var MATERIAL = {
   COS201: ["CIT215", "Introduction to Programming Language"],
@@ -318,6 +322,7 @@ function hashFor(v){
   if (v.name === "library") return "#/library" + (v.q ? "/" + encodeURIComponent(v.q) : "");
   if (v.name === "read") return "#/read/" + v.code + (v.file ? "/" + v.file : "");
   if (v.name === "notfound") return v.h || "#/";
+  if (v.name === "cgpa") return "#/cgpa";
   return "#/";
 }
 function viewFromHash(h){
@@ -330,6 +335,7 @@ function viewFromHash(h){
   }
   if (p[0] === "library") return { name: "library", q: p[1] ? decode(p[1]) : "" };
   if (p[0] === "cards") return { name: "mix" };
+  if (p[0] === "cgpa") return { name: "cgpa" };
   if (p[0] === "read" && /^[A-Z]{2,4}\d{3}[A-Z]?$/.test(code)) return { name: "read", code: code, file: +p[2] || 0 };
   // Pages that only make sense mid-test, or no longer exist, reset the address to home.
   if (p[0] === "exam") return X && !X.done ? { name: "exam" } : { name: "notfound", why: "exam", h: "#/" };
@@ -414,14 +420,14 @@ function modal(title, body, buttons){
 }
 
 /* ---------- render ---------- */
-var TITLES = { mix: "Due flashcards", home: "Home", exam: "Practice test", result: "Your result", library: "All courses", notfound: "Page not found" };
+var TITLES = { mix: "Due flashcards", home: "Home", exam: "Practice test", result: "Your result", library: "All courses", cgpa: "CGPA calculator", notfound: "Page not found" };
 function render(push){
   syncHash(push);
   var t = view.name === "course" ? view.code + " · " + PACKS[view.code][0] : view.name === "read" ? view.code + " · Course material" : TITLES[view.name];
   document.title = t + " · Study Desk (unofficial)";
   document.body.classList.toggle("exam-mode", view.name === "exam");
   if (view.name !== "exam") calcShow(false);
-  var here = view.name === "library" || view.name === "read" ? "library" : view.name === "home" ? "home" : "";
+  var here = view.name === "library" || view.name === "read" ? "library" : view.name === "home" || view.name === "cgpa" ? view.name : "";
   $all("#nav a").forEach(function(a){ if (a.getAttribute("data-nav") === here) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   var app = $("#app");
   if (view.name === "course" && !BY[view.code]){
@@ -449,6 +455,7 @@ function render(push){
   else if (view.name === "result") app.innerHTML = resultHTML();
   else if (view.name === "library") app.innerHTML = libraryHTML();
   else if (view.name === "read") app.innerHTML = readHTML();
+  else if (view.name === "cgpa") app.innerHTML = cgHTML();
   else app.innerHTML = notFoundHTML();
   bind();
 }
@@ -613,30 +620,147 @@ function refreshBank(){
 
 /* ===== HOME ===== */
 function homeHTML(){
-  var h = '<div class="card welcome"><h1>Practise for your exam</h1><p>Free. No sign-up. Works for every NOUN course.</p>';
+  var h = '<div class="card welcome hero-split"><div class="hero-text"><h1>Practise for your <em>exam</em>.</h1><p>Free. No sign-up. Works for every NOUN course.</p>';
   h += '<ol class="steps"><li><b>Type your course code</b> below, for example <span class="mono">GST101</span>.</li><li>Tap <b>Start practice test</b>, then pick <b>Real exam mode</b> (timed) or <b>Study mode</b>.</li><li>See your score and the <b>right answer</b> to every question.</li></ol>';
   h += '<label class="f big-search"><span>Your course code or title</span><input type="search" id="gQ" autocomplete="off" autocapitalize="characters" enterkeyhint="search" placeholder="e.g. GST101"></label>';
   h += '<div class="common"><span class="muted">Courses every student takes:</span>' + COMMON.map(function(k){ return '<button class="chip-btn" data-pick="' + k + '">' + k + '</button>'; }).join("") + '</div>';
-  h += '</div><p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut" class="g-out"></div>';
-  h += '<section id="bankSec"></section>';
-  h += '<section id="mineSec">' + mineHTML() + '</section>';
-  if (S.attempts.length) h += '<section><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
-  h += '<section><details class="card small faq"><summary aria-expanded="false"><h2>Questions people ask</h2></summary>';
-  h += '<p class="muted"><b>Do I need to log in?</b> No. Nothing you type leaves your phone. Your scores are kept on this phone only.</p>';
+  h += '</div><div class="hero-art" aria-hidden="true"><div class="book3d"><div class="book"><b class="bk-shadow"></b><b class="bk-cv bk-cl"></b><b class="bk-cv bk-cr"></b><b class="bk-pg bk-l"><b class="bk-o"><i class="t"></i><i></i><i></i><i></i><i class="g"></i><i></i><i></i><i></i><b class="bk-rib"></b></b></b><b class="bk-pg bk-r"><b class="bk-o"><i class="t"></i><i class="op"></i><i class="op ok"></i><i class="op"></i><i class="op"></i></b></b><b class="bk-flip"><b class="bk-fi"></b><b class="bk-fi bk-back"></b><b class="bk-fo"><b class="bk-face"><i class="t"></i><i class="op"></i><i class="op ok"></i><i class="op"></i><i class="op"></i></b><b class="bk-face bk-back"><i class="t"></i><i></i><i></i><i></i><i class="g"></i><i></i><i></i><i></i></b></b></b></div></div></div></div><p id="gStatus" class="sr-only" aria-live="polite"></p><div id="gOut" class="g-out"></div>';
+  h += statsHTML();
+  h += '<div class="bento"><section id="bankSec" class="b-full"></section>';
+  h += '<section id="mineSec" class="b-main">' + mineHTML() + '</section>';
+  var shareMsg = "Free practice tests for every NOUN course. Type your course code and start: " + SITE_URL;
+  h += '<section class="b-side"><div class="card share-site share-home"><p class="share-kicker">Study with friends</p><h2 class="h-sm">Know someone writing NOUN exams?</h2><p class="share-sub">Send them the site. It is free for everyone.</p><div class="share-bubble" aria-hidden="true">' + esc(shareMsg) + '</div>' + waBtn(shareMsg, "Share on WhatsApp") + '</div></section>';
+  h += '<section class="b-full"><a class="card cg-promo" href="#/cgpa"><span class="cg-promo-ic" aria-hidden="true">5.0</span><span class="cg-promo-t"><b>CGPA calculator</b><span>Work out your GPA and new CGPA on the 5-point scale. Saved on this phone.</span></span><span class="cg-promo-go" aria-hidden="true">Open →</span></a></section>';
+  if (S.attempts.length) h += '<section class="b-full"><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
+  h += '<section class="b-full"><details class="card small faq"><summary aria-expanded="false"><h2>Questions people ask</h2></summary>';
+  h += '<p class="muted"><b>Do I need to log in?</b> No. Your answers and scores are kept on this phone only.</p>';
+  h += '<p class="muted"><b>Do you collect my data?</b> No personal data. We count page visits (which pages, how many) with GoatCounter, which uses no cookies and does not record who you are. Nothing you type or answer is sent to us. (See the Privacy note at the bottom of the page.)</p>';
   h += '<p class="muted"><b>What is the difference between the two modes?</b> Real exam mode is timed and shows your score and answers at the end, like the real exam. Study mode shows the right answer after each question so you learn as you go.</p>';
   h += '<p class="muted"><b>Where do the questions come from?</b> From the course material for each course, plus real past questions where we have them. Always check with your own course material.</p>';
   h += '<p class="muted"><b>Can I use it without data?</b> After your first visit, pages you opened also work offline.</p>';
-  h += '<p class="muted" style="margin-bottom:0"><b>Is this NOUN\'s website?</b> No. It is a free, unofficial study site made by students.</p></details></section>';
-  h += '<section><div class="card share-site"><h2 class="h-sm">Know someone writing NOUN exams?</h2><p class="muted">Send them the site. It is free for everyone.</p>' + waBtn("Free practice tests for every NOUN course. Type your course code and start: " + SITE_URL, "Share on WhatsApp") + '</div></section>';
+  h += '<p class="muted" style="margin-bottom:0"><b>Is this NOUN\'s website?</b> No. It is a free, unofficial study site made by students.</p></details></section></div>';
   return h;
 }
+/* ---------- real numbers for the home page, counted from the loaded data ---------- */
+var STAT_LABELS = [["courses listed", "c"], ["courses with a practice test", "t"], ["practice questions", "q"], ["past-question papers linked", "p"]];
+function statsHTML(){
+  return '<ul class="stats" id="homeStats" aria-label="What Study Desk has">' + STAT_LABELS.map(function(x){ return '<li><b data-stat="' + x[1] + '">…</b><span>' + x[0] + '</span></li>'; }).join("") + '</ul>';
+}
+// Rounds down so the figure is never more than the real count: 3,168 shows as 3,100+.
+function statNum(n){ if (n < 1000) return String(n); return String(Math.floor(n / 100) * 100).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "+"; }
+function statsFill(){
+  var box = $("#homeStats"), L = window.LIB; if (!box || !L || !QB) return;
+  prepLib();
+  var tests = 0, qs = 0, pq = 0, seen = {};
+  L.c.forEach(function(r){ pq += r[3].length; seen[r[0]] = 1; if (hasTest(r[0])){ tests++; qs += testSize(r[0]); } });
+  Object.keys(QB).forEach(function(k){ if (!seen[k]){ tests++; qs += testSize(k); } });
+  var v = { c: L.c.length, t: tests, q: qs, p: pq };
+  $all("[data-stat]", box).forEach(function(el){ el.textContent = statNum(v[el.getAttribute("data-stat")]); });
+  box.classList.add("on");
+}
 function mineHTML(){
-  if (!S.mine.length) return '<p class="muted tip">Tip: tap <b>☆ Save</b> on a course and it stays on this page next time you visit.</p>';
+  if (!S.mine.length) return '<div class="card mine-empty"><span class="me-star" aria-hidden="true">☆</span><div class="me-body"><h2 class="h-sm">My courses</h2><p>Tap <b>☆ Save</b> on any course and it will wait for you here every time you come back.</p><p class="muted small-t">Saved courses stay on this phone only.</p><a class="btn" href="#/library">Browse all courses</a></div></div>';
   if (!window.LIB || !window.LIB.by || !QB) return '<h2>My courses</h2>' + loadingHTML("Loading your courses…");
   return '<h2>My courses</h2><div class="grid g-courses">' + S.mine.map(function(m){ return courseCard(m[0], m[1], { mine: true }); }).join("") + '</div>';
 }
 function refreshMine(){ var el = $("#mineSec"); if (el) el.innerHTML = mineHTML(); }
 function waBtn(text, label){ return '<a class="btn wa" href="https://wa.me/?text=' + encodeURIComponent(text) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>'; }
+
+/* ===== CGPA CALCULATOR (5-point scale; kept on this phone only) ===== */
+var CG_KEY = "sd-cgpa";
+var CG_GRADES = [["A", 5, "70–100"], ["B", 4, "60–69"], ["C", 3, "50–59"], ["D", 2, "45–49"], ["E", 1, "40–44"], ["F", 0, "0–39"]];
+var CG_CLASSES = [[4.5, "First Class", "4.50–5.00"], [3.5, "Second Class Upper", "3.50–4.49"], [2.4, "Second Class Lower", "2.40–3.49"], [1.5, "Third Class", "1.50–2.39"], [1, "Pass", "1.00–1.49"]];
+var CG = null;
+function cgLoad(){
+  if (CG) return CG;
+  var d = null;
+  try { d = JSON.parse(localStorage.getItem(CG_KEY) || "null"); } catch (e){ d = null; }
+  var rows = d && Array.isArray(d.rows) ? d.rows.filter(function(r){ return r && typeof r === "object"; }).slice(0, 40).map(function(r){
+    var u = +r.u; return { c: String(r.c || "").slice(0, 10), u: u >= 1 && u <= 6 ? Math.round(u) : 3, g: cgPoint(r.g) == null ? "" : r.g };
+  }) : [];
+  if (!rows.length) rows = [{ c: "", u: 3, g: "" }, { c: "", u: 3, g: "" }, { c: "", u: 2, g: "" }];
+  CG = { rows: rows, pc: d && d.pc != null ? String(d.pc).slice(0, 6) : "", pu: d && d.pu != null ? String(d.pu).slice(0, 4) : "" };
+  return CG;
+}
+function cgSave(){ try { localStorage.setItem(CG_KEY, JSON.stringify(CG)); } catch (e){} }
+function cgPoint(g){ for (var i = 0; i < CG_GRADES.length; i++) if (CG_GRADES[i][0] === g) return CG_GRADES[i][1]; return null; }
+function cgClass(v){ for (var i = 0; i < CG_CLASSES.length; i++) if (v >= CG_CLASSES[i][0]) return CG_CLASSES[i][1]; return "Below pass"; }
+function cg2(v){ return Math.round(v * 100) / 100; }
+// Works out this semester's GPA and, when earlier results are given, the new CGPA.
+function cgCalc(){
+  var pts = 0, units = 0, n = 0;
+  CG.rows.forEach(function(r){ var p = cgPoint(r.g); if (p == null) return; pts += p * r.u; units += r.u; n++; });
+  var pc = parseFloat(CG.pc), pu = parseInt(CG.pu, 10);
+  var prev = pc >= 0 && pc <= 5 && pu > 0 && pu <= 400;
+  var out = { n: n, units: units, gpa: units ? cg2(pts / units) : null, prev: prev, totalUnits: units + (prev ? pu : 0) };
+  out.cgpa = prev ? cg2((pts + pc * pu) / (units + pu)) : out.gpa;
+  if (CG.pc !== "" && !(pc >= 0 && pc <= 5)) out.bad = "Your CGPA so far must be between 0.00 and 5.00.";
+  else if (CG.pc !== "" && CG.pu === "") out.bad = "Add your total units so far, so your old CGPA can be counted.";
+  else if (CG.pu !== "" && !(pu > 0 && pu <= 400)) out.bad = "Units so far must be a whole number between 1 and 400.";
+  return out;
+}
+function cgRowHTML(r, i){
+  var uOpts = [1, 2, 3, 4, 5, 6].map(function(u){ return '<option value="' + u + '"' + (r.u === u ? " selected" : "") + '>' + u + '</option>'; }).join("");
+  var gOpts = '<option value=""' + (r.g ? "" : " selected") + '>Pick</option>' + CG_GRADES.map(function(g){ return '<option value="' + g[0] + '"' + (r.g === g[0] ? " selected" : "") + '>' + g[0] + ' (' + g[1] + ')</option>'; }).join("");
+  return '<li class="cg-row" data-i="' + i + '"><label class="cg-f cg-code"><span>Course' + (i ? "" : " (optional)") + '</span><input data-k="c" value="' + esc(r.c) + '" maxlength="10" autocomplete="off" autocapitalize="characters" placeholder="e.g. GST101"></label>'
+    + '<label class="cg-f"><span>Units</span><select data-k="u">' + uOpts + '</select></label>'
+    + '<label class="cg-f"><span>Grade</span><select data-k="g">' + gOpts + '</select></label>'
+    + '<button type="button" class="cg-del" data-del="' + i + '" aria-label="Remove course ' + (i + 1) + '"' + (CG.rows.length < 2 ? " disabled" : "") + '>×</button></li>';
+}
+function cgHTML(){
+  cgLoad();
+  var h = '<div class="cgpa"><div class="card cg-head"><p class="share-kicker">Free tool</p><h1>CGPA calculator</h1><p class="muted">Pick the units and grade for each course you took this semester. Add your CGPA so far to see your new CGPA. It works on the 5-point scale and is saved on this phone only.</p></div>';
+  h += '<div class="cg-grid"><div class="card cg-in"><h2 class="h-sm">This semester</h2><ol class="cg-rows" id="cgRows">' + CG.rows.map(cgRowHTML).join("") + '</ol>';
+  h += '<div class="row"><button type="button" class="btn" id="cgAdd">+ Add course</button><button type="button" class="btn ghost" id="cgClear">Start over</button></div>';
+  h += '<details class="cg-prev"' + (CG.pc || CG.pu ? " open" : "") + '><summary>Add my results from past semesters</summary><div class="cg-prev-f"><label class="cg-f"><span>CGPA so far</span><input id="cgPc" inputmode="decimal" maxlength="5" placeholder="e.g. 3.62" value="' + esc(CG.pc) + '"></label><label class="cg-f"><span>Total units so far</span><input id="cgPu" inputmode="numeric" maxlength="3" placeholder="e.g. 48" value="' + esc(CG.pu) + '"></label></div><p class="muted small-t">Both numbers are on your result slip or student portal.</p></details></div>';
+  h += '<div class="card cg-out" id="cgOut" aria-live="polite"></div></div>';
+  h += '<div class="card cg-ref"><h2 class="h-sm">How it is worked out</h2><p class="muted">Each course gives grade points × units. Add them up and divide by the total units. Your CGPA does the same across every semester.</p><div class="cg-tables"><table class="cg-t"><caption>Grade points</caption><thead><tr><th>Score</th><th>Grade</th><th>Points</th></tr></thead><tbody>' + CG_GRADES.map(function(g){ return '<tr><td>' + g[2] + '</td><td>' + g[0] + '</td><td>' + g[1] + '</td></tr>'; }).join("") + '</tbody></table>';
+  h += '<table class="cg-t"><caption>Class of degree</caption><thead><tr><th>CGPA</th><th>Class</th></tr></thead><tbody>' + CG_CLASSES.map(function(c){ return '<tr><td>' + c[2] + '</td><td>' + c[1] + '</td></tr>'; }).join("") + '</tbody></table></div>';
+  h += '<p class="cg-warn"><b>Unofficial.</b> This uses the usual Nigerian 5-point scale. The NUC has announced changes (pass mark at 45 and no Pass degree), and schools are moving to it at different times, so the E grade and the Pass class may no longer apply to you. Always check your own student handbook or portal result.</p></div></div>';
+  return h;
+}
+function cgOutFill(){
+  var el = $("#cgOut"); if (!el) return;
+  var r = cgCalc(), h = "";
+  if (!r.n){ el.innerHTML = '<h2 class="h-sm">Your result</h2><p class="cg-empty">Pick a grade for at least one course to see your GPA.</p>'; return; }
+  var main = r.cgpa, label = r.prev ? "New CGPA" : "GPA this semester";
+  h += '<h2 class="h-sm">Your result</h2><p class="cg-big"><b>' + main.toFixed(2) + '</b><span>' + label + ' · out of 5.00</span></p><p class="cg-class">' + esc(cgClass(main)) + '</p>';
+  h += '<dl class="cg-dl"><div><dt>GPA this semester</dt><dd>' + r.gpa.toFixed(2) + '</dd></div><div><dt>Units this semester</dt><dd>' + r.units + '</dd></div>' + (r.prev ? '<div><dt>Total units</dt><dd>' + r.totalUnits + '</dd></div>' : "") + '</dl>';
+  if (r.bad) h += '<p class="cg-bad">' + esc(r.bad) + '</p>';
+  var msg = "My " + (r.prev ? "CGPA" : "GPA") + " is " + main.toFixed(2) + " (" + cgClass(main) + "). Work out yours free on Study Desk: " + SITE_URL + "#/cgpa";
+  h += waBtn(msg, "Share on WhatsApp");
+  el.innerHTML = h;
+}
+function cgBind(){
+  cgLoad();
+  var list = $("#cgRows");
+  function redraw(){ list.innerHTML = CG.rows.map(cgRowHTML).join(""); cgOutFill(); }
+  function edit(e){
+    var t = e.target, k = t.getAttribute("data-k"), li = t.closest(".cg-row"); if (!k || !li) return;
+    var r = CG.rows[+li.getAttribute("data-i")]; if (!r) return;
+    if (k === "u") r.u = +t.value; else if (k === "g") r.g = t.value; else r.c = t.value.slice(0, 10);
+    cgSave(); if (k !== "c") cgOutFill();
+  }
+  list.addEventListener("input", edit); list.addEventListener("change", edit);
+  list.addEventListener("click", function(e){
+    var b = e.target.closest("[data-del]"); if (!b || CG.rows.length < 2) return;
+    CG.rows.splice(+b.getAttribute("data-del"), 1); cgSave(); redraw();
+    var f = $all(".cg-del", list); if (f.length) f[Math.min(+b.getAttribute("data-del"), f.length - 1)].focus();
+  });
+  $("#cgAdd").onclick = function(){
+    if (CG.rows.length >= 40){ toast("That is the most courses for one semester."); return; }
+    CG.rows.push({ c: "", u: 3, g: "" }); cgSave(); redraw();
+    var ins = $all(".cg-row input", list); ins[ins.length - 1].focus();
+  };
+  $("#cgClear").onclick = function(){
+    if (!confirm("Clear every course and your past results on this calculator?")) return;
+    CG = { rows: [{ c: "", u: 3, g: "" }, { c: "", u: 3, g: "" }, { c: "", u: 2, g: "" }], pc: "", pu: "" }; cgSave();
+    $("#cgPc").value = ""; $("#cgPu").value = ""; redraw();
+  };
+  $("#cgPc").oninput = function(){ CG.pc = this.value.trim(); cgSave(); cgOutFill(); };
+  $("#cgPu").oninput = function(){ CG.pu = this.value.trim(); cgSave(); cgOutFill(); };
+  cgOutFill();
+}
 // Search: exact code first, then codes that start with it, then courses with a test.
 function searchCourses(raw, list){
   var q = norm(raw), qc = q.toUpperCase().replace(/\s+/g, "");
@@ -1079,7 +1203,19 @@ function reviseLink(code, label){
   if (PACKS[code]) return '<a class="btn primary" href="#/course/' + code + '/notes">' + esc(label) + '</a>';
   return '<a class="btn primary" href="#/read/' + esc(code) + '">' + esc(label) + '</a>';
 }
-function reportURL(it){
+function reportText(it, reason){
+  var m = BY[it.code] && BY[it.code].modules ? BY[it.code].modules[it.mod] : null;
+  var cut = function(t, n){ var a = Array.from(t); return a.length > n ? a.slice(0, n).join("") + "…" : t; };
+  var t = "Study Desk question report\nProblem: " + reason + "\nCourse: " + it.code + " · " + (m ? m[0] : "Topic " + (it.mod + 1)) + "\n\nQ: " + cut(it.q, 400) + "\n";
+  if (it.t === "mcq") t += it.opts.map(function(o, k){ return "ABCD"[k] + ". " + cut(o, 150); }).join("\n") + "\nMarked answer: " + "ABCD"[it.ans];
+  else t += "Marked answer: " + it.acc.join(" / ");
+  return t + "\n\nDetails (optional): ";
+}
+function reportHref(it, reason){
+  if (REPORT_WA) return "https://wa.me/" + REPORT_WA + "?text=" + encodeURIComponent(reportText(it, reason));
+  return reportURL(it, reason);
+}
+function reportURL(it, reason){
   var m = BY[it.code] && BY[it.code].modules ? BY[it.code].modules[it.mod] : null;
   var body = "Course: " + it.code + "\nTopic: " + (m ? m[0] : "Topic " + (it.mod + 1)) + "\n\nQuestion: " + it.q + "\n";
   if (it.t === "mcq") body += it.opts.map(function(o, k){ return "ABCD"[k] + ". " + o; }).join("\n") + "\n\nMarked answer: " + "ABCD"[it.ans];
@@ -1089,7 +1225,8 @@ function reportURL(it){
   // keep the encoded link short enough for GitHub (non-Latin text grows a lot when encoded)
   while (encodeURIComponent(body).length > 6000) body = cut(body, Math.floor(Array.from(body).length * 0.8));
   body += "\n\nWhat is wrong:\n";
-  return "https://github.com/Victorralp/noun-study-desk/issues/new?title=" + encodeURIComponent("Wrong question: " + it.code + " – " + cut(it.q, 60)) + "&body=" + encodeURIComponent(body);
+  if (reason) body = "Problem: " + reason + "\n" + body;
+  return "https://github.com/Victorralp/noun-study-desk/issues/new?title=" + encodeURIComponent((reason || "Wrong question") + ": " + it.code + " – " + cut(it.q, 60)) + "&body=" + encodeURIComponent(body);
 }
 function resultHTML(){
   var a = X.attempt, g = grade(a.pct), one = X.codes.length === 1 ? X.codes[0] : null;
@@ -1130,7 +1267,7 @@ function resultHTML(){
     h += '<div class="small-t">Answer: <span class="right">' + esc(right) + '</span>' + (it.t === "fib" && it.acc.length > 1 ? ' <span class="muted">(also accepted: ' + esc(it.acc.slice(1).join(", ")) + ')</span>' : "") + '</div>';
     if (it.exp) h += '<div class="muted small-t">' + esc(it.exp) + '</div>';
     if (!ok){ var sv = (S.myCards[it.code] || []).some(function(x){ return x[0] === it.q; }); h += '<button class="btn small rv-card" data-mk="' + k + '"' + (sv ? ' disabled>Saved as flashcard' : '>Save as flashcard') + '</button>'; }
-    h += '<a class="rv-report" href="' + reportURL(it) + '" target="_blank" rel="noopener noreferrer" aria-label="Report a problem with question ' + (k + 1) + ' (opens GitHub in a new tab)">Report a problem with this question<span class="sr-only"> (opens GitHub in a new tab)</span></a>';
+    h += '<button type="button" class="rv-report" data-rp="' + k + '" aria-expanded="false" aria-controls="rp' + k + '">⚑ Report a problem with this question</button><div class="rp-panel" id="rp' + k + '" hidden></div>';
     h += '</div>';
   });
   return h + '</section>';
@@ -1232,13 +1369,15 @@ function bind(){
     var s = $("summary", d);
     d.addEventListener("toggle", function(){ s.setAttribute("aria-expanded", String(d.open)); });
   });
+  if (view.name === "cgpa") cgBind();
 
   if (view.name === "home"){
     refreshBank();
     var gq = $("#gQ"), gt = null;
     $all("[data-pick]").forEach(function(b){ b.onclick = function(){ gq.value = b.getAttribute("data-pick"); guestFill(); var o = $("#gOut"); if (o) o.scrollIntoView({ block: "nearest", behavior: "smooth" }); }; });
     gq.oninput = function(){ clearTimeout(gt); gt = setTimeout(guestFill, 120); };
-    loadAll().then(function(){ if (view.name !== "home") return; refreshMine(); guestFill(); }, function(){
+    loadAll().then(function(){ if (view.name !== "home") return; refreshMine(); guestFill(); statsFill(); }, function(){
+      var sb = $("#homeStats"); if (sb) sb.remove();
       var o = $("#gOut"); if (o && gq.value) o.innerHTML = '<p class="muted">Could not load the course list. Check your connection and reload.</p>';
     });
   }
@@ -1317,6 +1456,32 @@ function bind(){
 
   if (view.name === "result"){
     $all("[data-filter]").forEach(function(b){ b.onclick = function(){ view.filter = b.getAttribute("data-filter"); render(); }; });
+    $all(".rv-report").forEach(function(b){ b.onclick = function(){
+      var k = +b.getAttribute("data-rp"), it = X.items[k], pn = $("#rp" + k), open = pn.hidden;
+      pn.hidden = !open; b.setAttribute("aria-expanded", open ? "true" : "false");
+      if (!open || pn.innerHTML) return;
+      var via = REPORT_WA ? "WhatsApp" : "GitHub";
+      pn.innerHTML = '<p class="rp-h">What is wrong with Q' + (k + 1) + '?</p><div class="rp-chips" role="radiogroup" aria-label="Problem type">' + REPORT_REASONS.map(function(r, i){ return '<button type="button" class="rp-chip" role="radio" aria-checked="' + (i ? "false" : "true") + '" data-r="' + i + '">' + esc(r) + '</button>'; }).join("") + '</div><div class="rp-actions"><a class="btn small rp-send' + (REPORT_WA ? " wa" : "") + '" target="_blank" rel="noopener noreferrer">Send report on ' + via + '</a><button type="button" class="btn small ghost rp-copy">Copy report</button></div><p class="muted small-t rp-note">' + (REPORT_WA ? "Opens WhatsApp with the question already typed in. Just tap send." : "Opens a prefilled report on GitHub (free account needed). Or copy it and send it any way you like.") + '</p>';
+      var reason = REPORT_REASONS[0], send = pn.querySelector(".rp-send");
+      var sync = function(){ send.href = reportHref(it, reason); };
+      sync();
+      $all(".rp-chip", pn).forEach(function(c){ c.onclick = function(){ reason = REPORT_REASONS[+c.getAttribute("data-r")]; $all(".rp-chip", pn).forEach(function(o){ o.setAttribute("aria-checked", o === c ? "true" : "false"); }); sync(); }; });
+      send.addEventListener("click", function(){ toast("Thanks. Reports help fix the question bank."); });
+      pn.querySelector(".rp-copy").onclick = function(){
+        var txt = reportText(it, reason);
+        var done = function(){ toast("Report copied. Paste it into any chat."); };
+        var legacy = function(){
+          var ta = document.createElement("textarea");
+          ta.value = txt; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+          document.body.appendChild(ta); ta.select();
+          var ok = false; try { ok = document.execCommand("copy"); } catch (e) {}
+          document.body.removeChild(ta);
+          toast(ok ? "Report copied. Paste it into any chat." : "Could not copy on this browser.");
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, legacy);
+        else legacy();
+      };
+    }; });
     $all(".rv-card").forEach(function(b){ b.onclick = function(){ var it = X.items[+b.getAttribute("data-mk")]; if (saveMyCard(it)) toast("Saved. It is due today in your " + it.code + " flashcards."); b.disabled = true; b.textContent = "Saved as flashcard"; }; });
     $("#retry").onclick = function(){
       var x = X, btn = this; btn.disabled = true; btn.textContent = "Loading…";
