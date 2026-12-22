@@ -634,7 +634,7 @@ function homeHTML(){
   if (S.attempts.length) h += '<section class="b-full"><h2>My recent tests</h2>' + historyHTML(S.attempts.slice(-8).reverse()) + '</section>';
   h += '<section class="b-full"><details class="card small faq"><summary aria-expanded="false"><h2>Questions people ask</h2></summary>';
   h += '<p class="muted"><b>Do I need to log in?</b> No. Your answers and scores are kept on this phone only.</p>';
-  h += '<p class="muted"><b>Do you collect my data?</b> No personal data. We count page visits (which pages, how many) with GoatCounter, which uses no cookies and does not record who you are. Nothing you type or answer is sent to us. (See the Privacy note at the bottom of the page.)</p>';
+  h += '<p class="muted"><b>Do you collect my data?</b> No. We do not count visits or track you, and your answers and scores stay on your phone. We only see a problem report or message if you choose to send it on WhatsApp. (See the Privacy note at the bottom of the page.)</p>';
   h += '<p class="muted"><b>What is the difference between the two modes?</b> Real exam mode is timed and shows your score and answers at the end, like the real exam. Study mode shows the right answer after each question so you learn as you go.</p>';
   h += '<p class="muted"><b>Where do the questions come from?</b> From the course material for each course, plus real past questions where we have them. Always check with your own course material.</p>';
   h += '<p class="muted"><b>Can I use it without data?</b> After your first visit, pages you opened also work offline.</p>';
