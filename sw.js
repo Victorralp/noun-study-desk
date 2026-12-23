@@ -1,5 +1,5 @@
 // Offline support: cache the site's own files, refresh them in the background.
-var CACHE = "study-desk-v83";
+var CACHE = "study-desk-v84";
 var FILES = ["./", "index.html", "css/styles.css", "js/core.js", "js/library.js", "icons/icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", function(e){

@@ -445,6 +445,16 @@ body.exam-mode #installBtn{display:none!important}
 .bank-card .row .btn{min-height:44px}
 .bank-next{margin:0}
 .bank-res{margin-top:14px}
+.bank-res h3{margin:14px 0 0}
+.weak-list{list-style:none;margin:10px 0 14px;padding:0;display:grid;gap:12px}
+.weak-list .wk-top{display:flex;gap:12px;justify-content:space-between;align-items:baseline;margin-bottom:5px}
+.weak-list .wk-n{min-width:0;overflow-wrap:anywhere}
+.weak-list .wk-top b{white-space:nowrap}
+.weak-list b.up{color:var(--good)}
+.weak-list b.down{color:var(--bad)}
+.weak-list p{margin:5px 0 0}
+.tag.why-due{border-color:var(--warn);color:var(--warn)}
+.tag.why-weak{border-color:var(--accent);color:var(--accent)}
 
 /* flashcards v2 */
 .fc-head{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;justify-content:space-between;margin-bottom:14px}
